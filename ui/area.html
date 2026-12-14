@@ -1,0 +1,201 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; cursor: crosshair; }
+  #dim { position: fixed; inset: 0; background: rgba(0,0,0,.42); }
+  #sel { position: fixed; display: none; box-shadow: 0 0 0 9999px rgba(0,0,0,.42); outline: 2px solid #ec4899; cursor: move; }
+  body.has #dim { display: none; }
+  #sel .h { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid #ec4899; transform: translate(-50%, -50%); }
+  .nw { left: 0; top: 0; cursor: nwse-resize; } .n { left: 50%; top: 0; cursor: ns-resize; } .ne { left: 100%; top: 0; cursor: nesw-resize; }
+  .e { left: 100%; top: 50%; cursor: ew-resize; } .se { left: 100%; top: 100%; cursor: nwse-resize; } .s { left: 50%; top: 100%; cursor: ns-resize; }
+  .sw { left: 0; top: 100%; cursor: nesw-resize; } .w { left: 0; top: 50%; cursor: ew-resize; }
+  #sel .grid { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .2s;
+    background-image: linear-gradient(rgba(255,255,255,.25) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.25) 1px, transparent 1px);
+    background-size: 33.333% 33.333%; background-position: -1px -1px; }
+  body.dragging #sel .grid { opacity: 1; }
+  #size { position: fixed; font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 7px; background: rgba(20,20,24,.9); font-variant-numeric: tabular-nums; display: none; pointer-events: none; }
+  #bar { position: fixed; display: none; align-items: center; gap: 6px; padding: 6px; border-radius: 14px;
+    background: rgba(22,22,28,.92); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+    box-shadow: 0 14px 40px rgba(0,0,0,.5); cursor: default; }
+  #bar button { border: none; border-radius: 9px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; color: #fff; background: rgba(255,255,255,.08); }
+  #bar button:hover { background: rgba(255,255,255,.16); }
+  #bar .seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(255,255,255,.06); }
+  #bar .seg button { background: transparent; padding: 5px 9px; color: rgba(255,255,255,.7); }
+  #bar .seg button.on { background: rgba(255,255,255,.16); color: #fff; }
+  #bar .ok { background: linear-gradient(135deg,#7c3aed,#ec4899); }
+  #bar .ok:hover { filter: brightness(1.1); background: linear-gradient(135deg,#7c3aed,#ec4899); }
+  .hint { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; pointer-events: none;
+    padding: 18px 26px; border-radius: 16px; background: rgba(20,20,24,.8); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+  .hint b { display: block; font-size: 16px; margin-bottom: 4px; }
+  .hint span { font-size: 12.5px; color: rgba(255,255,255,.65); }
+  body.has .hint { display: none; }
+</style>
+</head>
+<body>
+  <div id="dim"></div>
+  <div class="hint"><b>Drag to select an area</b><span>Press Esc to cancel</span></div>
+  <div id="sel">
+    <div class="grid"></div>
+    <div class="h nw" data-h="nw"></div><div class="h n" data-h="n"></div><div class="h ne" data-h="ne"></div><div class="h e" data-h="e"></div>
+    <div class="h se" data-h="se"></div><div class="h s" data-h="s"></div><div class="h sw" data-h="sw"></div><div class="h w" data-h="w"></div>
+  </div>
+  <div id="size"></div>
+  <div id="bar">
+    <div class="seg" id="ratio">
+      <button data-r="0" class="on">Free</button><button data-r="1.7778">16:9</button><button data-r="1.3333">4:3</button><button data-r="1">1:1</button><button data-r="0.5625">9:16</button>
+    </div>
+    <button id="full">Full screen</button>
+    <button id="cancel">Cancel</button>
+    <button id="ok" class="ok">Record this area</button>
+  </div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const displayId = Number(new URLSearchParams(location.search).get('display'));
+  const $ = (id) => document.getElementById(id);
+  const MIN = 64;
+  let r = null; // {x,y,w,h}
+  let ratio = 0;
+  let drag = null;
+
+  const W = () => window.innerWidth, H = () => window.innerHeight;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  function paint() {
+    const sel = $('sel'), size = $('size'), bar = $('bar');
+    if (!r) { sel.style.display = size.style.display = bar.style.display = 'none'; document.body.classList.remove('has'); return; }
+    document.body.classList.add('has');
+    Object.assign(sel.style, { display: 'block', left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+    const scale = window.devicePixelRatio || 2;
+    size.textContent = `${Math.round(r.w * scale)} × ${Math.round(r.h * scale)}`;
+    size.style.display = 'block';
+    size.style.left = r.x + 'px';
+    size.style.top = (r.y > 34 ? r.y - 30 : r.y + 8) + 'px';
+    if (r.y <= 34) size.style.left = r.x + 8 + 'px';
+    bar.style.display = drag ? 'none' : 'flex';
+    if (!drag) {
+      const bw = bar.offsetWidth, bh = bar.offsetHeight;
+      let bx = clamp(r.x + r.w / 2 - bw / 2, 10, W() - bw - 10);
+      let by = r.y + r.h + 12;
+      if (by + bh > H() - 10) by = r.y - bh - 12;
+      if (by < 10) by = r.y + r.h - bh - 12;
+      bar.style.left = bx + 'px'; bar.style.top = by + 'px';
+    }
+  }
+
+  // Build a rect from two corners, clamped to the screen.
+  function fromEdges(l, t, r2, b2) {
+    l = clamp(l, 0, W()); r2 = clamp(r2, 0, W());
+    t = clamp(t, 0, H()); b2 = clamp(b2, 0, H());
+    return { x: Math.min(l, r2), y: Math.min(t, b2), w: Math.abs(r2 - l), h: Math.abs(b2 - t) };
+  }
+
+  // Enforce the aspect ratio by shrinking whichever side is too long,
+  // keeping the anchored corner (the side opposite the dragged handle) fixed.
+  function fitRatio(rect, anchorRight, anchorBottom) {
+    if (!ratio || !rect.w || !rect.h) return rect;
+    let { x, y, w, h } = rect;
+    if (w / h > ratio) { const nw = h * ratio; if (anchorRight) x += w - nw; w = nw; }
+    else { const nh = w / ratio; if (anchorBottom) y += h - nh; h = nh; }
+    return { x, y, w, h };
+  }
+
+  function enforceMin(rect) {
+    let { x, y, w, h } = rect;
+    w = Math.min(Math.max(w, MIN), W()); h = Math.min(Math.max(h, MIN), H());
+    x = clamp(x, 0, W() - w); y = clamp(y, 0, H() - h);
+    return { x, y, w, h };
+  }
+
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest('#bar')) return;
+    const handle = e.target.dataset && e.target.dataset.h;
+    if (handle) drag = { type: 'resize', handle, sx: e.clientX, sy: e.clientY, r0: { ...r } };
+    else if (e.target.closest('#sel')) drag = { type: 'move', sx: e.clientX, sy: e.clientY, r0: { ...r } };
+    else { drag = { type: 'new', sx: e.clientX, sy: e.clientY }; r = { x: e.clientX, y: e.clientY, w: 0, h: 0 }; }
+    document.body.classList.add('dragging');
+    paint();
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (drag.type === 'new') {
+      let ex = e.clientX, ey = e.clientY;
+      if (ratio) {
+        // Grow from the start corner with the requested ratio, then fit on screen.
+        const sx = Math.sign(dx || 1), sy = Math.sign(dy || 1);
+        const w = Math.max(Math.abs(dx), Math.abs(dy) * ratio);
+        ex = drag.sx + sx * w; ey = drag.sy + sy * (w / ratio);
+        r = fitRatio(fromEdges(drag.sx, drag.sy, ex, ey), sx < 0, sy < 0);
+      } else {
+        r = fromEdges(drag.sx, drag.sy, ex, ey);
+      }
+    } else if (drag.type === 'move') {
+      const o = drag.r0;
+      r = { ...o, x: clamp(o.x + dx, 0, W() - o.w), y: clamp(o.y + dy, 0, H() - o.h) };
+    } else {
+      const o = drag.r0, hd = drag.handle;
+      let l = o.x, t = o.y, rr = o.x + o.w, bb = o.y + o.h;
+      if (hd.includes('w')) l += dx;
+      if (hd.includes('e')) rr += dx;
+      if (hd.includes('n')) t += dy;
+      if (hd.includes('s')) bb += dy;
+      let next = fromEdges(l, t, rr, bb);
+      if (ratio) {
+        // Edge handles drive one dimension; derive the other from it.
+        if (hd === 'n' || hd === 's') next.w = next.h * ratio;
+        if (hd === 'e' || hd === 'w') next.h = next.w / ratio;
+        next = fromEdges(next.x, next.y, next.x + next.w, next.y + next.h);
+        next = fitRatio(next, hd.includes('w'), hd.includes('n'));
+      }
+      r = next;
+    }
+    paint();
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (!drag) return;
+    const wasNew = drag.type === 'new';
+    drag = null;
+    document.body.classList.remove('dragging');
+    if (r && (r.w < MIN || r.h < MIN)) {
+      if (wasNew && r.w < 5 && r.h < 5) r = null; // simple click
+      else r = enforceMin(r);
+    }
+    paint();
+  });
+
+  $('ratio').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    ratio = Number(b.dataset.r);
+    [...$('ratio').children].forEach((x) => x.classList.toggle('on', x === b));
+    if (r) { r = enforceMin(fitRatio(r, false, false)); paint(); }
+  };
+  $('full').onclick = () => { r = { x: 0, y: 0, w: W(), h: H() }; paint(); };
+  const cancel = () => invoke('finish_area', { area: null });
+  const confirm = () => {
+    if (!r) return;
+    invoke('finish_area', { area: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.w), height: Math.round(r.h), display_id: displayId } });
+  };
+  $('cancel').onclick = cancel;
+  $('ok').onclick = confirm;
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') cancel();
+    if (e.key === 'Enter') confirm();
+  });
+
+  (async () => {
+    const S = await invoke('get_settings');
+    if (S.area && S.area.display_id === displayId) {
+      r = { x: S.area.x, y: S.area.y, w: S.area.width, h: S.area.height };
+      paint();
+    }
+    window.focus();
+  })();
+</script>
+</body>
+</html>

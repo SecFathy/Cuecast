@@ -1,0 +1,187 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif; color: #fff; }
+  .panel { position: absolute; inset: 0; border-radius: 18px; overflow: hidden; border: 1px solid rgba(255,255,255,.12);
+    background: rgba(12, 12, 16, var(--op, .86)); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    display: flex; flex-direction: column; }
+  .bar { height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 8px 0 12px; opacity: .55; transition: opacity .2s; }
+  body:hover .bar { opacity: 1; }
+  .badge { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,.7); pointer-events: none; }
+  .badge svg { width: 13px; height: 13px; color: #c084fc; }
+  .spacer { flex: 1; height: 100%; }
+  .bar button { height: 26px; min-width: 26px; padding: 0 6px; border-radius: 7px; border: none; background: transparent; color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 11px; font-weight: 600; }
+  .bar button:hover { background: rgba(255,255,255,.12); }
+  .bar button.play { background: linear-gradient(135deg,#7c3aed,#ec4899); padding: 0 10px; }
+  .bar svg { width: 14px; height: 14px; }
+  .bar .val { font-size: 11px; color: rgba(255,255,255,.6); min-width: 26px; text-align: center; font-variant-numeric: tabular-nums; }
+  .sep { width: 1px; height: 16px; background: rgba(255,255,255,.15); margin: 0 4px; }
+
+  .view { position: relative; flex: 1; overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18%, #000 78%, transparent 100%); }
+  .content { position: absolute; left: 0; right: 0; top: 0; padding: 0 36px; will-change: transform;
+    font-weight: 600; letter-spacing: -.2px; white-space: pre-wrap; word-wrap: break-word; color: rgba(255,255,255,.95); }
+  .content.mirror { transform-origin: center; }
+  .content mark { background: none; color: #f9a8d4; }
+  .guide { position: absolute; left: 10px; right: 10px; border-radius: 10px; pointer-events: none;
+    background: rgba(255,255,255,.06); border-top: 1px solid rgba(236,72,153,.35); border-bottom: 1px solid rgba(236,72,153,.35); }
+  .guide::before, .guide::after { content: ""; position: absolute; top: 50%; transform: translateY(-50%); border: 7px solid transparent; }
+  .guide::before { left: -10px; border-left-color: #ec4899; }
+  .guide::after { right: -10px; border-right-color: #ec4899; }
+  .progress { position: absolute; left: 0; bottom: 0; height: 3px; background: linear-gradient(90deg,#7c3aed,#ec4899,#fb923c); width: 0; transition: width .2s linear; }
+  .resize { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; z-index: 5; }
+  .resize::after { content: ""; position: absolute; right: 5px; bottom: 5px; width: 7px; height: 7px; border-right: 2px solid rgba(255,255,255,.35); border-bottom: 2px solid rgba(255,255,255,.35); border-radius: 0 0 3px 0; }
+  .end { position: absolute; inset: auto 0 14px 0; text-align: center; font-size: 11px; color: rgba(255,255,255,.5); opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .end.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="bar" data-tauri-drag-region>
+    <div class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.9 4.2A10 10 0 0 1 12 4c6.5 0 10 8 10 8a18 18 0 0 1-2.2 3.2M6.6 6.6A18 18 0 0 0 2 12s3.5 8 10 8a9.7 9.7 0 0 0 5.4-1.6"/><path d="M14.1 14.1a3 3 0 1 1-4.2-4.2M2 2l20 20"/></svg>Not recorded</div>
+    <div class="spacer" data-tauri-drag-region></div>
+    <button id="restart" title="Back to top (Home)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    <button id="slower" title="Slower (↓)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button>
+    <span class="val" id="speedVal"></span>
+    <button id="faster" title="Faster (↑)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
+    <div class="sep"></div>
+    <button id="fontDown" title="Smaller text">A<span style="font-size:9px">−</span></button>
+    <button id="fontUp" title="Bigger text" style="font-size:14px">A<span style="font-size:10px">+</span></button>
+    <div class="sep"></div>
+    <button id="play" class="play" title="Play / pause (Space)"></button>
+    <button id="close" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="view" id="view">
+    <div class="guide" id="guide"></div>
+    <div class="content" id="content"></div>
+    <div class="end" id="end">End of script · press Home to restart</div>
+  </div>
+  <div class="progress" id="progress"></div>
+  <div class="resize" id="resize"></div>
+</div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen, emit } = window.__TAURI__.event;
+  const win = window.__TAURI__.window.getCurrentWindow();
+  const $ = (id) => document.getElementById(id);
+  const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" fill="currentColor"/></svg>Play';
+  const PAUSE = '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>Pause';
+
+  let P = {};
+  let offset = 0;
+  let playing = false;
+  let last = 0;
+
+  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const readLine = () => $('view').clientHeight * 0.32;
+
+  function render() {
+    document.documentElement.style.setProperty('--op', P.opacity ?? 0.86);
+    const c = $('content');
+    // One block per line with dir="auto" so Arabic and English lines each lay out correctly.
+    const html = (P.text || '').split('\n').map((line) =>
+      line.trim() ? `<div dir="auto">${esc(line).replace(/\*\*(.+?)\*\*/g, '<mark>$1</mark>')}</div>` : '<div><br></div>').join('');
+    if (c.dataset.src !== html) { c.innerHTML = html; c.dataset.src = html; }
+    c.style.fontSize = (P.font_size || 34) + 'px';
+    c.style.lineHeight = P.line_height || 1.5;
+    c.style.textAlign = P.align === 'center' ? 'center' : 'start';
+    c.style.paddingTop = readLine() + 'px';
+    c.style.paddingBottom = $('view').clientHeight * 0.7 + 'px';
+    const lh = (P.font_size || 34) * (P.line_height || 1.5);
+    const g = $('guide');
+    g.style.display = P.guide === false ? 'none' : 'block';
+    g.style.top = readLine() - lh * 0.12 + 'px';
+    g.style.height = lh * 1.1 + 'px';
+    $('speedVal').textContent = P.speed || 30;
+    position();
+  }
+
+  function maxOffset() {
+    const c = $('content');
+    return Math.max(0, c.scrollHeight - readLine() - $('view').clientHeight * 0.7);
+  }
+
+  function position() {
+    const max = maxOffset();
+    offset = Math.max(0, Math.min(offset, max));
+    $('content').style.transform = `translateY(${-offset}px)` + (P.mirror ? ' scaleX(-1)' : '');
+    $('progress').style.width = (max ? (offset / max) * 100 : 0) + '%';
+    $('end').classList.toggle('show', max > 0 && offset >= max - 1);
+  }
+
+  function setPlaying(v) {
+    if (v && playing) return; // already running: don't start a second loop
+    if (v && offset >= maxOffset() - 1) offset = 0; // play at the end = start over
+    playing = v;
+    $('play').innerHTML = playing ? PAUSE : PLAY;
+    emit('prompter-status', { playing });
+    if (playing) { last = performance.now(); requestAnimationFrame(loop); }
+  }
+
+  function loop(now) {
+    if (!playing) return;
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    const pxPerSec = (P.speed || 30) * 1.15 * ((P.font_size || 34) / 34);
+    offset += pxPerSec * dt;
+    position();
+    if (offset >= maxOffset()) { setPlaying(false); return; }
+    requestAnimationFrame(loop);
+  }
+
+  function patch(p) { return invoke('set_settings', { patch: { prompter: p } }); }
+  const speed = (d) => patch({ speed: Math.max(5, Math.min(100, (P.speed || 30) + d)) });
+  const font = (d) => patch({ font_size: Math.max(18, Math.min(72, (P.font_size || 34) + d)) });
+
+  $('play').onclick = () => setPlaying(!playing);
+  $('restart').onclick = () => { offset = 0; position(); };
+  $('faster').onclick = () => speed(5);
+  $('slower').onclick = () => speed(-5);
+  $('fontUp').onclick = () => font(2);
+  $('fontDown').onclick = () => font(-2);
+  $('close').onclick = () => invoke('close_prompter');
+  $('resize').onmousedown = (e) => { e.preventDefault(); win.startResizeDragging('SouthEast'); };
+
+  $('view').addEventListener('wheel', (e) => { e.preventDefault(); offset += e.deltaY; position(); }, { passive: false });
+  // Mouse-clicked buttons keep focus; Space would then "click" them again on key-up.
+  document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); speed(5); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); speed(-5); }
+    else if (e.key === 'Home') { offset = 0; position(); }
+    else if (e.key === 'PageDown') { offset += $('view').clientHeight * 0.6; position(); }
+    else if (e.key === 'PageUp') { offset -= $('view').clientHeight * 0.6; position(); }
+    else if (e.key === 'Escape') setPlaying(false);
+  });
+
+  let saveSize;
+  window.addEventListener('resize', () => {
+    render();
+    clearTimeout(saveSize);
+    saveSize = setTimeout(() => patch({ width: Math.round(window.innerWidth), height: Math.round(window.innerHeight) }), 500);
+  });
+
+  listen('settings-changed', (e) => { P = e.payload.settings.prompter || {}; render(); });
+  listen('prompter-control', (e) => {
+    const a = e.payload;
+    if (a === 'play') setPlaying(true);
+    else if (a === 'pause') setPlaying(false);
+    else if (a === 'toggle') setPlaying(!playing);
+    else if (a === 'restart') { offset = 0; position(); }
+    else if (a === 'status') emit('prompter-status', { playing });
+  });
+
+  (async () => {
+    P = (await invoke('get_settings')).prompter || {};
+    render();
+    setPlaying(false);
+    emit('prompter-ready');
+  })();
+</script>
+</body>
+</html>

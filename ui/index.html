@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Cuecast</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="app">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="drag" data-tauri-drag-region></div>
+    <div class="brand" data-tauri-drag-region>
+      <img src="assets/icon.png" alt="" />
+      <div>
+        <div class="name">Cuecast</div>
+        <div class="tag">Record · Teach · Share</div>
+      </div>
+    </div>
+    <div class="nav-label">Studio</div>
+    <button class="nav-item active" data-page="record"><i data-icon="record"></i>Record</button>
+    <button class="nav-item" data-page="prompter"><i data-icon="script"></i>Teleprompter</button>
+    <button class="nav-item" data-page="library"><i data-icon="film"></i>Library<span class="badge" id="libCount"></span></button>
+    <div class="nav-label">App</div>
+    <button class="nav-item" data-page="settings"><i data-icon="settings"></i>Settings</button>
+
+    <div class="sidebar-footer">
+      <div class="kbd-hint">
+        <div><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd> &nbsp;Start / stop</div>
+        <div><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>8</kbd> &nbsp;Pause / resume</div>
+        <div><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>0</kbd> &nbsp;Prompter play</div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar" data-tauri-drag-region></div>
+
+    <!-- ===================== RECORD ===================== -->
+    <section class="page active" id="page-record">
+      <div class="page-head">
+        <div>
+          <h1>New recording</h1>
+          <p>Choose what to capture, then pick your camera and audio.</p>
+        </div>
+      </div>
+
+      <div class="banner hidden" id="permBanner">
+        <i data-icon="alert"></i>
+        <div class="txt">
+          <b>Screen Recording permission is required</b>
+          <span>Allow Cuecast in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, then reopen the app.</span>
+        </div>
+        <button class="btn sm" id="permGrant">Open Settings</button>
+        <button class="btn sm" id="permRelaunch">Quit &amp; Reopen</button>
+      </div>
+
+      <div class="grid-2">
+        <div>
+          <div class="mode-tabs">
+            <button class="mode" data-mode="display">
+              <div class="ic"><i data-icon="monitor"></i></div>
+              <div><div class="t">Full Screen</div><div class="d">An entire display</div></div>
+            </button>
+            <button class="mode" data-mode="window">
+              <div class="ic"><i data-icon="window"></i></div>
+              <div><div class="t">Window</div><div class="d">A single app window</div></div>
+            </button>
+            <button class="mode" data-mode="area">
+              <div class="ic"><i data-icon="crop"></i></div>
+              <div><div class="t">Area</div><div class="d">A custom region</div></div>
+            </button>
+          </div>
+
+          <!-- display list -->
+          <div id="srcDisplay">
+            <div class="sources" id="displayList"></div>
+          </div>
+
+          <!-- window list -->
+          <div id="srcWindow" class="hidden">
+            <div class="toolbar">
+              <div class="search"><i data-icon="search"></i><input type="search" id="winSearch" aria-label="Search windows" placeholder="Search windows…" /></div>
+              <button class="btn" id="refreshWindows"><i data-icon="refresh"></i>Refresh</button>
+            </div>
+            <div class="sources" id="windowList"></div>
+          </div>
+
+          <!-- area -->
+          <div id="srcArea" class="hidden">
+            <div class="card">
+              <div class="card-title"><i data-icon="monitor"></i>Display<span class="right" id="areaDisplayName"></span></div>
+              <div class="seg" id="areaDisplays"></div>
+              <div class="divider"></div>
+              <div class="area-box">
+                <div class="area-preview" id="areaPreview"><div class="sel hidden" id="areaSel"></div></div>
+                <div class="area-info">
+                  <div class="big" id="areaSize">No area selected</div>
+                  <div class="sub" id="areaSub">Drag on screen to choose exactly what to record.</div>
+                  <button class="btn primary" id="pickArea"><i data-icon="crop"></i>Select area on screen</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- inputs -->
+        <div>
+          <div class="card">
+            <div class="card-title"><i data-icon="camera"></i>Camera
+              <label class="switch" style="margin-left:auto"><input type="checkbox" id="camEnabled" aria-label="Camera" /><span></span></label>
+            </div>
+            <div id="camOptions">
+              <select id="camSelect" aria-label="Camera device"></select>
+              <div class="field">
+                <label>Shape</label>
+                <div class="seg full" id="camShape">
+                  <button data-v="circle">Circle</button>
+                  <button data-v="rounded">Rounded</button>
+                  <button data-v="wide">Wide</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Size</label>
+                <div class="range-row"><input type="range" id="camSize" aria-label="Camera size" min="140" max="420" step="10" /><span class="val" id="camSizeVal"></span></div>
+              </div>
+              <div class="row" style="margin-top:8px">
+                <div class="label"><div class="t">Mirror camera</div></div>
+                <label class="switch"><input type="checkbox" id="camMirror" aria-label="Mirror camera" /><span></span></label>
+              </div>
+            </div>
+            <div class="muted" id="camOffHint" style="font-size:12px">Turn on to add a floating camera bubble to your video. Drag it anywhere.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><i data-icon="mic"></i>Microphone</div>
+            <select id="micSelect" aria-label="Microphone"></select>
+            <div class="meter-row" id="micMeterWrap">
+              <div class="meter"><div id="micMeter"></div></div>
+              <button class="btn sm ghost" id="micTest" aria-label="Test microphone level">Test</button>
+            </div>
+            <div class="field vol-field" id="micVolWrap">
+              <label for="micVol">Microphone volume</label>
+              <div class="range-row"><input type="range" id="micVol" aria-label="Microphone volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="micVolVal"></span></div>
+            </div>
+            <div class="hint-row hidden" id="btHint">Bluetooth headsets (like AirPods) switch to lower-quality “call” audio while recording. A built-in or USB microphone sounds much better.</div>
+            <div class="divider"></div>
+            <div class="row">
+              <div class="label"><div class="t">System audio</div><div class="d">Sound from apps &amp; browser</div></div>
+              <label class="switch"><input type="checkbox" id="sysAudio" aria-label="System audio" /><span></span></label>
+            </div>
+            <div class="field vol-field" id="sysVolWrap">
+              <label for="sysVol">System audio volume</label>
+              <div class="range-row"><input type="range" id="sysVol" aria-label="System audio volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="sysVolVal"></span></div>
+            </div>
+            <datalist id="volTicks"><option value="100"></option></datalist>
+            <div class="hint-row hidden" id="volHint">Volumes are applied when the recording is saved, so saving takes a few extra seconds. Double-click a slider to reset it to 100%.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><i data-icon="sparkles"></i>Recording options</div>
+            <div class="row">
+              <div class="label"><div class="t">Hide desktop icons</div><div class="d">Restarts Finder briefly — finish any file copies first</div></div>
+              <label class="switch"><input type="checkbox" id="hideIcons" aria-label="Hide desktop icons" /><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><div class="t">Teleprompter</div><div class="d">Visible to you, invisible in video</div></div>
+              <label class="switch"><input type="checkbox" id="prompterOn" aria-label="Teleprompter" /><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><div class="t">Quality</div><div class="d" id="qualityOut">—</div></div>
+              <select id="qualitySelect" aria-label="Quality preset" style="width:150px"></select>
+            </div>
+            <div class="row">
+              <div class="label"><div class="t">Countdown</div></div>
+              <div class="seg" id="countdownSeg">
+                <button data-v="0">Off</button><button data-v="3">3s</button><button data-v="5">5s</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="record-wrap">
+            <button class="record-btn" id="recordBtn"><span class="dot"></span>Start Recording<span class="kb">⌘⇧9</span></button>
+            <div class="summary" id="summary"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TELEPROMPTER ===================== -->
+    <section class="page" id="page-prompter">
+      <div class="page-head">
+        <div>
+          <h1>Teleprompter</h1>
+          <p>Write your lesson script. Only you can see it — it never appears in the recording.</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" id="tpRestart"><i data-icon="rewind"></i>Restart</button>
+          <button class="btn" id="tpPlay"><i data-icon="play"></i>Play</button>
+          <button class="btn primary" id="tpOpen"><i data-icon="eye"></i>Show Teleprompter</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="editor-wrap">
+          <textarea class="editor" id="tpText" dir="auto" aria-label="Teleprompter script" spellcheck="true" placeholder="Paste or write your script here…"></textarea>
+          <div class="editor-foot">
+            <span><b id="tpWords">0</b> words</span>
+            <span>≈ <b id="tpTime">0:00</b> speaking time</span>
+            <span class="tip" style="margin-left:auto">Tip: wrap words in **stars** to highlight them. Blank lines add natural pauses.</span>
+          </div>
+        </div>
+        <div>
+          <div class="banner info" style="margin-bottom:14px">
+            <i data-icon="eyeoff"></i>
+            <div class="txt"><b>Hidden from capture</b><span>The teleprompter is excluded from every recording mode.</span></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><i data-icon="type"></i>Appearance</div>
+            <div class="field"><label>Text size</label>
+              <div class="range-row"><input type="range" id="tpFont" aria-label="Text size" min="18" max="72" step="1" /><span class="val" id="tpFontVal"></span></div></div>
+            <div class="field"><label>Scroll speed</label>
+              <div class="range-row"><input type="range" id="tpSpeed" aria-label="Scroll speed" min="5" max="100" step="1" /><span class="val" id="tpSpeedVal"></span></div></div>
+            <div class="field"><label>Line spacing</label>
+              <div class="range-row"><input type="range" id="tpLine" aria-label="Line spacing" min="1.1" max="2.2" step="0.05" /><span class="val" id="tpLineVal"></span></div></div>
+            <div class="field"><label>Background opacity</label>
+              <div class="range-row"><input type="range" id="tpOpacity" aria-label="Background opacity" min="0.3" max="1" step="0.01" /><span class="val" id="tpOpacityVal"></span></div></div>
+            <div class="field"><label>Alignment</label>
+              <div class="seg full" id="tpAlign"><button data-v="left">Start</button><button data-v="center">Center</button></div></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><i data-icon="sliders"></i>Behavior</div>
+            <div class="row"><div class="label"><div class="t">Start scrolling when recording starts</div></div>
+              <label class="switch"><input type="checkbox" id="tpAuto" aria-label="Start scrolling when recording starts" /><span></span></label></div>
+            <div class="row"><div class="label"><div class="t">Reading guide</div><div class="d">Highlights the current line</div></div>
+              <label class="switch"><input type="checkbox" id="tpGuide" aria-label="Reading guide" /><span></span></label></div>
+            <div class="row"><div class="label"><div class="t">Mirror text</div><div class="d">For beam-splitter glass rigs</div></div>
+              <label class="switch"><input type="checkbox" id="tpMirror" aria-label="Mirror text" /><span></span></label></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== LIBRARY ===================== -->
+    <section class="page" id="page-library">
+      <div class="page-head">
+        <div>
+          <h1>Library</h1>
+          <p id="libSub">Your recordings</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" id="libRefresh"><i data-icon="refresh"></i>Refresh</button>
+          <button class="btn" id="libFolder"><i data-icon="folder"></i>Open Folder</button>
+        </div>
+      </div>
+      <div class="lib-grid" id="libGrid"></div>
+      <div class="empty hidden" id="libEmpty">
+        <div class="ic"><i data-icon="film"></i></div>
+        <h3>No recordings yet</h3>
+        <div>Your videos will appear here after you record.</div>
+      </div>
+    </section>
+
+    <!-- ===================== SETTINGS ===================== -->
+    <section class="page" id="page-settings">
+      <div class="page-head"><div><h1>Settings</h1><p>Output, quality and permissions.</p></div></div>
+      <div class="settings">
+        <div class="section-title">Output</div>
+        <div class="card">
+          <div class="row">
+            <div class="label"><div class="t">Save recordings to</div><div class="path" id="outDir"></div></div>
+            <button class="btn sm" id="outReveal">Show</button>
+            <button class="btn sm" id="outChange">Change…</button>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">File format</div><div class="d">MP4 plays everywhere; MOV is best for Final Cut</div></div>
+            <div class="seg" id="fmtSeg"><button data-v="mp4">MP4</button><button data-v="mov">MOV</button></div>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">Video codec</div><div class="d">HEVC makes files ~40% smaller</div></div>
+            <div class="seg" id="codecSeg"><button data-v="h264">H.264</button><button data-v="hevc">HEVC</button></div>
+          </div>
+        </div>
+
+        <div class="section-title">Video quality</div>
+        <div class="presets" id="presetGrid" role="radiogroup" aria-label="Quality preset"></div>
+        <div class="card">
+          <div class="row">
+            <div class="label"><div class="t">Resolution</div><div class="d">Recordings are scaled down to fit, never up</div></div>
+            <select id="resSelect" aria-label="Resolution" style="width:200px">
+              <option value="native">Native (full sharpness)</option>
+              <option value="2160">4K · 2160p</option>
+              <option value="1440">1440p</option>
+              <option value="1080">1080p · Full HD</option>
+              <option value="720">720p · HD</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">Frame rate</div><div class="d">60 fps is smoother for scrolling and demos</div></div>
+            <div class="seg" id="fpsSeg"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">Show mouse cursor</div></div>
+            <label class="switch"><input type="checkbox" id="showCursor" aria-label="Show mouse cursor" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">Highlight clicks</div><div class="d">Shows a ring where you click</div></div>
+            <label class="switch"><input type="checkbox" id="showClicks" aria-label="Highlight clicks" /><span></span></label>
+          </div>
+        </div>
+
+        <div class="section-title">Permissions</div>
+        <div class="card" id="permList"></div>
+
+        <div class="section-title">Keyboard shortcuts</div>
+        <div class="card">
+          <div class="row"><div class="label"><div class="t">Start / stop recording</div><div class="d">Press again during the countdown to cancel</div></div><span><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd></span></div>
+          <div class="row"><div class="label"><div class="t">Pause / resume recording</div><div class="d">Active only while recording · the paused part is left out</div></div><span><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>8</kbd></span></div>
+          <div class="row"><div class="label"><div class="t">Play / pause teleprompter</div><div class="d">Active only while recording</div></div><span><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>0</kbd></span></div>
+          <div class="row"><div class="label"><div class="t">Teleprompter speed</div><div class="d">While the teleprompter is focused</div></div><span><kbd>↑</kbd> <kbd>↓</kbd> · <kbd>Space</kbd></span></div>
+        </div>
+        <div class="section-title">Support</div>
+        <div class="card">
+          <div class="row hidden" id="updRow"><div class="label"><div class="t">Updates</div><div class="d" id="updText">Check whether a newer version is available</div></div><button class="btn sm" id="updCheck">Check for Updates</button></div>
+          <div class="row"><div class="label"><div class="t">Diagnostic logs</div><div class="d">Attach these when reporting a problem</div></div><button class="btn sm" id="openLogs">Show Logs</button></div>
+          <div class="row"><div class="label"><div class="t">Acknowledgements</div><div class="d">Open-source software used by Cuecast</div></div><button class="btn sm" id="openAck">View</button></div>
+        </div>
+        <div class="muted" style="margin:18px 4px">Cuecast 1.0 · Built with Rust, Tauri &amp; ScreenCaptureKit</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- finished modal -->
+<div class="overlay" id="doneOverlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Recording saved">
+    <div class="thumb" id="doneThumb"></div>
+    <h2><span class="ok"><i data-icon="check"></i></span>Recording saved</h2>
+    <p id="donePath"></p>
+    <div class="actions">
+      <button class="btn primary" id="doneOpen"><i data-icon="play"></i>Play</button>
+      <button class="btn" id="doneReveal"><i data-icon="folder"></i>Show in Finder</button>
+      <button class="btn" id="doneClose">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- processing -->
+<div class="overlay" id="procOverlay">
+  <div class="processing">
+    <div class="spinner"></div>
+    <h3>Finishing your recording…</h3>
+    <p>Mixing audio and saving the file</p>
+  </div>
+</div>
+
+<div class="toast-host" id="toasts" role="status" aria-live="polite"></div>
+
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

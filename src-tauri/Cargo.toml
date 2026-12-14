@@ -1,0 +1,45 @@
+[package]
+name = "cuecast"
+version = "1.0.0"
+edition = "2021"
+description = "Cuecast — modern screen recorder with teleprompter for macOS"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-dialog = "2"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+dirs = "7"
+log = "0.4"
+libc = "0.2"
+tauri-plugin-log = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+url = "2"
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3"}
+objc2-app-kit = { version = "0.3"}
+objc2-screen-capture-kit = { version = "0.3"}
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "objc2-avf-audio", "objc2-core-graphics", "objc2-core-foundation", "block2", "objc2-core-video", "objc2-core-audio-types"] }
+objc2-avf-audio = "0.3"
+objc2-core-media = { version = "0.3"}
+objc2-core-graphics = { version = "0.3"}
+objc2-core-foundation = { version = "0.3"}
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.release.build-override]
+strip = false
+debug = false

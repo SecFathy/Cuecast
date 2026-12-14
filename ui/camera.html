@@ -1,0 +1,155 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; font-family: -apple-system, sans-serif; }
+  .bubble {
+    position: absolute; inset: 6px; overflow: hidden; background: #111;
+    box-shadow: 0 10px 30px rgba(0,0,0,.45), 0 0 0 3px rgba(255,255,255,.9);
+    transition: border-radius .25s cubic-bezier(.2,.8,.2,1);
+  }
+  .circle .bubble { border-radius: 50%; }
+  .rounded .bubble { border-radius: 28px; }
+  .wide .bubble { border-radius: 22px; }
+  video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .mirror video { transform: scaleX(-1); }
+  .drag { position: absolute; inset: 0; z-index: 2; }
+  .placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.6); font-size: 12px; text-align: center; padding: 20px; background: radial-gradient(circle at 50% 30%, #3b2a5c, #141018); }
+  .placeholder svg { width: 32px; height: 32px; margin-bottom: 6px; opacity: .8; }
+  .controls {
+    position: absolute; left: 50%; bottom: 14px; transform: translate(-50%, 8px); z-index: 3;
+    display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: rgba(20,20,24,.82);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); opacity: 0; transition: all .2s; pointer-events: none;
+  }
+  body:hover .controls { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  body.recording .controls { display: none; }
+  /* Camera lost while recording: show nothing in the video rather than an error card. */
+  body.recording.lost .bubble { opacity: 0; }
+  .controls button { width: 26px; height: 26px; border-radius: 8px; border: none; background: transparent; color: white; display: grid; place-items: center; }
+  .controls button:hover { background: rgba(255,255,255,.15); }
+  .controls svg { width: 15px; height: 15px; }
+</style>
+</head>
+<body class="circle">
+  <div class="bubble">
+    <video id="v" autoplay playsinline muted></video>
+    <div class="placeholder" id="ph"><div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 8-6 4 6 4V8z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><div id="phText">Starting camera…</div></div></div>
+    <div class="drag" data-tauri-drag-region></div>
+  </div>
+  <div class="controls">
+    <button id="shape" title="Change shape"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="5"/></svg></button>
+    <button id="smaller" title="Smaller"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button>
+    <button id="bigger" title="Bigger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="close" title="Turn off camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  let S = {};
+  let stream = null;
+  let currentCam = null;
+  let opening = null;      // device name currently being opened
+  let unlocked = false;    // labels become available after the first grant
+
+  function apply() {
+    document.body.className = (S.camera_shape || 'circle') + (S.camera_mirror ? ' mirror' : '') + (document.body.classList.contains('recording') ? ' recording' : '');
+  }
+
+  async function startCamera() {
+    const wanted = S.camera_name || '';
+    if ((stream && currentCam === wanted) || opening === wanted) return;
+    opening = wanted;
+    const old = stream;
+    old?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    currentCam = null;
+    try {
+      let constraints = { video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false };
+      if (!unlocked) {
+        const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        tmp.getTracks().forEach((t) => t.stop());
+        unlocked = true;
+      }
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const match = list.find((d) => d.kind === 'videoinput' && wanted && (d.label === wanted || d.label.includes(wanted) || wanted.includes(d.label)));
+      if (match) constraints.video.deviceId = { exact: match.deviceId };
+      const s = await navigator.mediaDevices.getUserMedia(constraints);
+      if (opening !== wanted || stream) { s.getTracks().forEach((t) => t.stop()); return; } // superseded
+      stream = s;
+      currentCam = wanted;
+      const v = document.getElementById('v');
+      v.srcObject = stream;
+      document.body.classList.remove('lost');
+      // Unplugged, or taken over by another app: try to get it back.
+      s.getVideoTracks().forEach((t) => (t.onended = cameraLost));
+      await v.play().catch(() => {});
+      document.getElementById('ph').style.display = 'none';
+    } catch (e) {
+      document.getElementById('ph').style.display = 'grid';
+      document.getElementById('phText').textContent = e && e.name === 'NotAllowedError'
+        ? 'Camera access is blocked — allow it in System Settings → Privacy & Security → Camera.'
+        : 'Camera not available — it may be unplugged or in use by another app.';
+      document.body.classList.add('lost');
+      scheduleRetry();
+    } finally {
+      if (opening === wanted) opening = null;
+    }
+  }
+
+  let retryTimer = 0;
+  function scheduleRetry() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { if (!stream) startCamera(); }, 2500);
+  }
+  function cameraLost() {
+    stream = null;
+    currentCam = null;
+    document.body.classList.add('lost');
+    document.getElementById('ph').style.display = 'grid';
+    document.getElementById('phText').textContent = 'Camera disconnected — reconnecting…';
+    scheduleRetry();
+  }
+  navigator.mediaDevices.addEventListener('devicechange', () => { if (!stream) startCamera(); });
+  // Dragging the bubble during a recording shouldn't leave Cuecast with the keyboard.
+  window.addEventListener('mouseup', () => {
+    if (document.body.classList.contains('recording')) setTimeout(() => invoke('return_focus'), 120);
+  });
+
+  document.getElementById('shape').onclick = () => {
+    const order = ['circle', 'rounded', 'wide'];
+    const next = order[(order.indexOf(S.camera_shape) + 1) % order.length];
+    invoke('set_settings', { patch: { camera_shape: next } }).then(() => invoke('resize_camera'));
+  };
+  const resize = (d) => {
+    const size = Math.max(140, Math.min(420, (S.camera_size || 220) + d));
+    invoke('set_settings', { patch: { camera_size: size } }).then(() => invoke('resize_camera'));
+  };
+  document.getElementById('smaller').onclick = () => resize(-30);
+  document.getElementById('bigger').onclick = () => resize(30);
+  document.getElementById('close').onclick = async () => {
+    await invoke('set_settings', { patch: { camera_enabled: false } });
+    invoke('close_camera');
+  };
+
+  listen('settings-changed', (e) => {
+    const prevCam = S.camera_name;
+    S = e.payload.settings;
+    apply();
+    if (S.camera_name !== prevCam) startCamera();
+  });
+  window.addEventListener('beforeunload', () => stream?.getTracks().forEach((t) => t.stop()));
+  // Hide the bubble's own controls for the whole session (countdown, recording, paused, processing).
+  const setRec = (st) => document.body.classList.toggle('recording', !!st && st !== 'idle');
+  listen('recording-state', (e) => setRec(e.payload && e.payload.state));
+  invoke('recording_status').then((s) => setRec(s && s.state)).catch(() => {});
+
+  (async () => {
+    S = await invoke('get_settings');
+    apply();
+    startCamera();
+  })();
+</script>
+</body>
+</html>

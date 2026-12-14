@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; }
+  .pill { position: absolute; inset: 6px; border-radius: 999px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 16px;
+    background: rgba(18,18,22,.86); border: 1px solid rgba(255,255,255,.12);
+    backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5);
+    box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff453a; box-shadow: 0 0 0 0 rgba(255,69,58,.7); animation: pulse 1.6s infinite; flex-shrink: 0; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,69,58,.6); } 70% { box-shadow: 0 0 0 9px rgba(255,69,58,0); } 100% { box-shadow: 0 0 0 0 rgba(255,69,58,0); } }
+  .time { white-space: nowrap; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .3px; margin: 0 10px 0 8px; min-width: 52px; }
+  .grow { flex: 1; height: 100%; }
+  button { width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent; color: rgba(255,255,255,.85); display: grid; place-items: center; position: relative; }
+  button:hover { background: rgba(255,255,255,.12); color: #fff; }
+  button svg { width: 17px; height: 17px; }
+  button.stop { background: #ff453a; color: #fff; width: 38px; height: 38px; margin-left: 4px; }
+  button.stop:hover { background: #ff5f55; }
+  button.on { color: #f0abfc; }
+  body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-right: 6px; position: relative; }
+  body.paused .dot::after { content: ""; position: absolute; left: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
+  body.paused .time { animation: blink 1.2s steps(2, start) infinite; color: #ffd60a; }
+  @keyframes blink { to { opacity: .35; } }
+  .state { font-size: 10px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #ffd60a; margin-left: -4px; display: none; }
+  body.paused .state { display: block; }
+  button.pause { background: rgba(255,255,255,.1); }
+  button.armed { background: #ff453a !important; color: #fff !important; animation: armpulse .9s ease-in-out infinite; }
+  @keyframes armpulse { 50% { box-shadow: 0 0 0 4px rgba(255,69,58,.35); } }
+  body.paused button.pause { background: #ffd60a; color: #1a1a1a; }
+  .sep { width: 1px; height: 20px; background: rgba(255,255,255,.14); margin: 0 4px; }
+  [data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+    font-size: 11px; padding: 4px 8px; border-radius: 6px; background: rgba(0,0,0,.85); }
+</style>
+</head>
+<body>
+<div class="pill" data-tauri-drag-region>
+  <div class="dot"></div>
+  <div class="time" id="time" data-tauri-drag-region>0:00</div>
+  <div class="state" data-tauri-drag-region>Paused</div>
+  <div class="grow" data-tauri-drag-region></div>
+  <button id="prompter" title="Teleprompter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 10h16M4 14h10M4 18h7"/></svg></button>
+  <button id="pp" title="Play / pause teleprompter"><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" fill="currentColor"/></svg></button>
+  <div class="sep"></div>
+  <button id="pause" class="pause" title="Pause (⌘⇧8)"></button>
+  <button id="restart" title="Restart recording"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+  <button id="discard" title="Discard recording"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
+  <button id="stop" class="stop" title="Stop & save (⌘⇧9)"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/></svg></button>
+</div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const $ = (id) => document.getElementById(id);
+  const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" fill="currentColor"/></svg>';
+  const PAUSE = '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>';
+  const fmt = (s) => { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+  const PAUSE_ICON = '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></svg>';
+  const RESUME_ICON = '<svg viewBox="0 0 24 24"><path d="M7 4.5l13 7.5-13 7.5z" fill="currentColor"/></svg>';
+  function setPaused(p) {
+    document.body.classList.toggle('paused', p);
+    $('pause').innerHTML = p ? RESUME_ICON : PAUSE_ICON;
+    $('pause').title = p ? 'Resume (⌘⇧8)' : 'Pause (⌘⇧8)';
+  }
+  setPaused(false);
+  let pausing = false;
+  $('pause').onclick = async () => {
+    if (pausing) return;
+    pausing = true;
+    try { await invoke('toggle_pause'); } catch (e) {} finally { pausing = false; }
+  };
+  listen('recording-state', (e) => {
+    const p = e.payload || {};
+    if (p.state === 'paused') setPaused(true);
+    else if (p.state === 'recording') setPaused(false);
+    if (typeof p.seconds === 'number') $('time').textContent = fmt(p.seconds);
+  });
+  let busy = false;
+  const once = (fn) => async () => { if (busy) return; busy = true; try { await fn(); } catch (e) { busy = false; } };
+
+  $('stop').onclick = once(() => invoke('stop_recording'));
+  // Destructive actions need a second click within 3 s (button turns red and pulses).
+  const CONFIRM_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>';
+  function confirmable(btn, label, fn) {
+    const original = { html: btn.innerHTML, title: btn.title };
+    let timer = 0;
+    const disarm = () => { clearTimeout(timer); btn.classList.remove('armed'); btn.innerHTML = original.html; btn.title = original.title; };
+    btn.onclick = once(async () => {
+      if (!btn.classList.contains('armed')) {
+        document.querySelectorAll('button.armed').forEach((b) => b !== btn && b.dispatchEvent(new Event('disarm')));
+        btn.classList.add('armed'); btn.innerHTML = CONFIRM_ICON; btn.title = label;
+        timer = setTimeout(disarm, 3000);
+        busy = false; // first click only arms
+        return;
+      }
+      disarm();
+      await fn();
+    });
+    btn.addEventListener('disarm', disarm);
+  }
+  confirmable($('discard'), 'Click again to delete this recording', () => invoke('discard_recording'));
+  confirmable($('restart'), 'Click again to throw away this take and start over', () => invoke('restart_recording'));
+  $('prompter').onclick = () => invoke('toggle_prompter');
+  $('pp').onclick = () => invoke('prompter_control', { action: 'toggle' });
+  // A click here activates Cuecast; hand the keyboard back to the app being
+  // presented (Keynote, a browser…) so arrow keys / Space keep working there.
+  window.addEventListener('mouseup', (e) => {
+    if (e.target.closest('#stop')) return;
+    setTimeout(() => invoke('return_focus'), 120);
+  });
+
+  listen('recording-tick', (e) => { $('time').textContent = fmt(e.payload); });
+  listen('prompter-status', (e) => { $('pp').innerHTML = e.payload && e.payload.playing ? PAUSE : PLAY; });
+  listen('prompter-visibility', (e) => { $('prompter').classList.toggle('on', !!e.payload); });
+  invoke('recording_status').then((s) => {
+    $('time').textContent = fmt(s.seconds || 0);
+    setPaused(!!s.paused);
+    $('prompter').classList.toggle('on', !!s.prompter_open);
+    if (s.prompter_open) invoke('prompter_control', { action: 'status' });
+  });
+</script>
+</body>
+</html>

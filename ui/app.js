@@ -1,0 +1,870 @@
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+let S = {};
+let sources = { displays: [], windows: [] };
+let devices = { microphones: [], cameras: [] };
+const thumbs = new Map();
+let state = 'idle';
+let prompterOpen = false;
+let prompterPlaying = false;
+let lastErrorShown = '';
+let reachedRecording = false;
+function showError(msg, prefix = '') {
+  if (!msg || msg === lastErrorShown) return;
+  lastErrorShown = msg;
+  toast(prefix + msg, 'err', 8000);
+  setTimeout(() => { if (lastErrorShown === msg) lastErrorShown = ''; }, 3000);
+}
+
+// ------------------------------------------------------------------ quality presets
+const PRESETS = {
+  maximum:  { label: 'Maximum',  desc: 'Native resolution · 60 fps · HEVC', resolution: 'native', fps: 60, codec: 'hevc' },
+  high:     { label: 'High',     desc: 'Up to 1080p · 60 fps · H.264',      resolution: '1080',   fps: 60, codec: 'h264', tag: 'Default' },
+  balanced: { label: 'Balanced', desc: 'Up to 1080p · 30 fps · HEVC',       resolution: '1080',   fps: 30, codec: 'hevc' },
+  small:    { label: 'Small',    desc: 'Up to 720p · 30 fps · HEVC',        resolution: '720',    fps: 30, codec: 'hevc' },
+};
+const RES_LABEL = { native: 'Native', 2160: '4K', 1440: '1440p', 1080: '1080p', 720: '720p' };
+
+/** Which preset the current manual settings correspond to (or 'custom'). */
+function matchPreset(s) {
+  for (const [k, p] of Object.entries(PRESETS)) {
+    if (p.resolution === String(s.resolution || 'native') && p.fps === Number(s.fps) && p.codec === s.codec) return k;
+  }
+  return 'custom';
+}
+
+/** Same math as capture::fit_resolution in Rust. */
+function fitResolution(w, h, res) {
+  const short = { 2160: 2160, 1440: 1440, 1080: 1080, 720: 720 }[res];
+  if (!short) return [w, h];
+  const long = (short * 16) / 9;
+  const [lw, sh] = w >= h ? [w, h] : [h, w];
+  const k = Math.min(long / lw, short / sh, 1);
+  return [w * k, h * k];
+}
+const even = (v) => { const n = Math.max(2, Math.round(v)); return n - (n % 2); };
+
+/** Pixel size of the current source before the quality cap (null if unknown). */
+function sourcePixels() {
+  const disp = (id) => sources.displays.find((d) => d.id === id) || sources.displays[0];
+  if (S.mode === 'display') { const d = disp(S.display_id); return d ? [d.pixel_width, d.pixel_height, false] : null; }
+  if (S.mode === 'area') {
+    const d = disp(areaDisplayId());
+    if (!S.area || !d) return null;
+    const k = d.pixel_width / d.width;
+    return [S.area.width * k, S.area.height * k, false];
+  }
+  const w = sources.windows.find((x) => x.id === S.window_id);
+  const main = sources.displays.find((d) => d.is_main) || sources.displays[0];
+  if (!w || !main) return null;
+  const k = main.pixel_width / main.width; // windows report points; assume the main display's scale
+  return [w.width * k, w.height * k, true];
+}
+
+function outputLabel() {
+  const src = sourcePixels();
+  const fps = Number(S.fps) || 60;
+  if (!src) return `${RES_LABEL[S.resolution || 'native']} · ${fps} fps`;
+  const [w, h] = fitResolution(src[0], src[1], S.resolution || 'native');
+  return `${src[2] ? '≈ ' : ''}${even(w)} × ${even(h)} · ${fps} fps`;
+}
+
+async function applyPreset(key) {
+  const p = PRESETS[key];
+  if (!p) return;
+  await save({ quality: key, resolution: p.resolution, fps: p.fps, codec: p.codec });
+  renderQuality();
+}
+
+/** Saves a manual quality change and re-derives which preset (if any) it matches. */
+async function saveQuality(patch) {
+  const next = { ...S, ...patch };
+  await save({ ...patch, quality: matchPreset(next) });
+  renderQuality();
+}
+
+function renderQuality() {
+  const q = S.quality && (PRESETS[S.quality] || S.quality === 'custom') ? S.quality : matchPreset(S);
+  // Record page quick picker
+  const sel = $('#qualitySelect');
+  if (sel) {
+    sel.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('') +
+      (q === 'custom' ? '<option value="custom">Custom</option>' : '');
+    sel.value = q;
+    sel.onchange = () => applyPreset(sel.value);
+    $('#qualityOut').textContent = outputLabel();
+  }
+  // Settings page cards
+  const grid = $('#presetGrid');
+  if (grid) {
+    grid.innerHTML = Object.entries(PRESETS).map(([k, p]) => `
+      <button class="preset ${q === k ? 'on' : ''}" data-k="${k}" role="radio" aria-checked="${q === k}">
+        <div class="t">${p.label}${p.tag ? `<span class="tag">${p.tag}</span>` : ''}</div>
+        <div class="d">${p.desc}</div>
+      </button>`).join('') + `
+      <div class="preset custom ${q === 'custom' ? 'on' : ''}" role="radio" aria-checked="${q === 'custom'}">
+        <div class="t">Custom</div>
+        <div class="d">${q === 'custom' ? `${RES_LABEL[S.resolution || 'native']} · ${S.fps} fps · ${S.codec === 'hevc' ? 'HEVC' : 'H.264'}` : 'Change any setting below'}</div>
+      </div>`;
+    $$('.preset[data-k]', grid).forEach((b) => (b.onclick = () => applyPreset(b.dataset.k)));
+    $('#resSelect').value = String(S.resolution || 'native');
+    $('#resSelect').onchange = (e) => saveQuality({ resolution: e.target.value });
+    bindSeg($('#codecSeg'), S.codec, (v) => saveQuality({ codec: v }));
+    bindSeg($('#fpsSeg'), S.fps, (v) => saveQuality({ fps: Number(v) }));
+  }
+}
+
+// ------------------------------------------------------------------ helpers
+const debounce = (fn, ms = 300) => {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+};
+
+async function save(patch) {
+  S = await invoke('set_settings', { patch });
+  renderSummary();
+  return S;
+}
+
+function toast(msg, kind = 'info', ms = 4200) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind === 'err' ? ' err' : '');
+  el.innerHTML = icon(kind === 'err' ? 'alert' : 'info') + `<span></span>`;
+  el.querySelector('span').textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; }, ms);
+  setTimeout(() => el.remove(), ms + 350);
+}
+
+function fmtTime(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
+}
+const numFmt = (d) => new Intl.NumberFormat(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+function fmtSize(b) {
+  if (b > 1e9) return numFmt(2).format(b / 1e9) + ' GB';
+  if (b > 1e6) return numFmt(1).format(b / 1e6) + ' MB';
+  return Math.max(1, Math.round(b / 1e3)) + ' KB';
+}
+function fmtDate(ms) {
+  const d = new Date(ms);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ', ' +
+    d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function bindSeg(el, current, onPick) {
+  const paint = (v) => $$('button', el).forEach((b) => b.classList.toggle('on', String(b.dataset.v) === String(v)));
+  paint(current);
+  el.onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    paint(b.dataset.v);
+    onPick(b.dataset.v);
+  };
+  return paint;
+}
+
+function bindSwitch(id, value, onChange) {
+  const el = $('#' + id);
+  el.checked = !!value;
+  el.onchange = () => onChange(el.checked);
+  return el;
+}
+
+function bindRange(id, value, fmt, onInput) {
+  const el = $('#' + id);
+  const out = $('#' + id + 'Val');
+  if (el.dataset.dragging === '1') return el; // don't fight the user mid-drag
+  el.value = value;
+  el.onpointerdown = () => (el.dataset.dragging = '1');
+  el.onpointerup = el.onpointercancel = () => (el.dataset.dragging = '');
+  el.onchange = () => (el.dataset.dragging = '');
+  if (!el.dataset.upHooked) { el.dataset.upHooked = '1'; window.addEventListener('pointerup', () => (el.dataset.dragging = '')); }
+  if (out) out.textContent = fmt(Number(value));
+  const persist = debounce(onInput, 150);
+  el.oninput = () => { if (out) out.textContent = fmt(Number(el.value)); persist(Number(el.value)); };
+  return el;
+}
+
+// thumbnail loader with limited concurrency
+const thumbQueue = [];
+let thumbActive = 0;
+function loadThumb(kind, id, width = 360) {
+  const key = kind + ':' + id;
+  if (thumbs.has(key)) return Promise.resolve(thumbs.get(key));
+  return new Promise((resolve) => {
+    thumbQueue.push({ kind, id, width, key, resolve });
+    pumpThumbs();
+  });
+}
+function pumpThumbs() {
+  while (thumbActive < 3 && thumbQueue.length) {
+    const job = thumbQueue.shift();
+    thumbActive++;
+    invoke('thumbnail', { kind: job.kind, id: job.id, maxWidth: job.width })
+      .then((url) => { thumbs.set(job.key, url); job.resolve(url); })
+      .catch(() => job.resolve(null))
+      .finally(() => { thumbActive--; pumpThumbs(); });
+  }
+}
+
+// ------------------------------------------------------------------ navigation
+function go(page) {
+  $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.page === page));
+  $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
+  if (page === 'library') loadLibrary();
+  if (page === 'settings') renderSettings();
+}
+$$('.nav-item').forEach((n) => (n.onclick = () => go(n.dataset.page)));
+
+// ------------------------------------------------------------------ sources
+function setMode(mode, persist = true) {
+  $$('.mode').forEach((m) => m.classList.toggle('active', m.dataset.mode === mode));
+  $('#srcDisplay').classList.toggle('hidden', mode !== 'display');
+  $('#srcWindow').classList.toggle('hidden', mode !== 'window');
+  $('#srcArea').classList.toggle('hidden', mode !== 'area');
+  if (persist) save({ mode });
+  if (mode === 'area') renderArea();
+}
+$$('.mode').forEach((m) => (m.onclick = () => setMode(m.dataset.mode)));
+
+async function loadSources() {
+  try {
+    sources = await invoke('list_sources');
+  } catch (e) {
+    sources = { displays: [], windows: [] };
+    console.warn(e);
+  }
+  if (sources.displays.length && !sources.displays.find((d) => d.id === S.display_id)) {
+    await save({ display_id: sources.displays[0].id });
+  }
+  // A selected area whose display was disconnected (or shrank) is no longer valid.
+  if (S.area && sources.displays.length) {
+    const d = sources.displays.find((x) => x.id === S.area.display_id);
+    if (!d || S.area.width > d.width + 1 || S.area.height > d.height + 1) await save({ area: null });
+  }
+  renderDisplays();
+  renderWindows();
+  renderArea();
+  renderSummary();
+}
+
+function renderDisplays() {
+  const list = $('#displayList');
+  if (!sources.displays.length) {
+    list.innerHTML = `<div class="muted">No displays available — check Screen Recording permission.</div>`;
+    return;
+  }
+  list.innerHTML = sources.displays.map((d) => `
+    <button class="source ${d.id === S.display_id ? 'active' : ''}" data-id="${d.id}">
+      <div class="thumb" data-thumb="display:${d.id}"><div class="ph">${icon('monitor')}</div></div>
+      <div class="check">${icon('check')}</div>
+      <div class="meta"><div style="min-width:0">
+        <div class="name">${esc(d.name)}${d.is_main ? ' · Main' : ''}</div>
+        <div class="sub">${d.pixel_width} × ${d.pixel_height}</div>
+      </div></div>
+    </button>`).join('');
+  $$('.source', list).forEach((el) => (el.onclick = () => {
+    $$('.source', list).forEach((x) => x.classList.remove('active'));
+    el.classList.add('active');
+    save({ display_id: Number(el.dataset.id) });
+  }));
+  sources.displays.forEach((d) => fillThumb('display', d.id, 420));
+}
+
+function fillThumb(kind, id, w) {
+  loadThumb(kind, id, w).then((url) => {
+    if (!url) return;
+    $$(`[data-thumb="${kind}:${id}"]`).forEach((t) => { t.style.backgroundImage = `url(${url})`; t.innerHTML = ''; });
+    if (kind === 'display' && id === areaDisplayId()) $('#areaPreview').style.backgroundImage = `url(${url})`;
+  });
+}
+
+function renderWindows() {
+  const q = ($('#winSearch').value || '').toLowerCase();
+  const list = $('#windowList');
+  const wins = sources.windows.filter((w) => !q || (w.title + ' ' + w.app).toLowerCase().includes(q));
+  if (!wins.length) {
+    list.innerHTML = `<div class="muted" style="padding:20px 4px">${sources.windows.length ? 'No windows match your search.' : 'No windows found. Open an app and press Refresh.'}</div>`;
+    return;
+  }
+  list.innerHTML = wins.map((w) => `
+    <button class="source ${w.id === S.window_id ? 'active' : ''}" data-id="${w.id}">
+      <div class="thumb" data-thumb="window:${w.id}"><div class="ph">${icon('window')}</div></div>
+      <div class="check">${icon('check')}</div>
+      <div class="meta"><div style="min-width:0">
+        <div class="name">${esc(w.app || 'Window')}</div>
+        <div class="sub"><bdi>${esc(w.title || 'Untitled')}</bdi> · <span dir="ltr">${Math.round(w.width)}×${Math.round(w.height)}</span></div>
+      </div></div>
+    </button>`).join('');
+  $$('.source', list).forEach((el) => (el.onclick = () => {
+    $$('.source', list).forEach((x) => x.classList.remove('active'));
+    el.classList.add('active');
+    save({ window_id: Number(el.dataset.id) });
+  }));
+  wins.forEach((w) => fillThumb('window', w.id, 320));
+}
+$('#winSearch').oninput = debounce(renderWindows, 120);
+$('#refreshWindows').onclick = async () => {
+  [...thumbs.keys()].filter((k) => k.startsWith('window:')).forEach((k) => thumbs.delete(k));
+  await loadSources();
+  toast('Window list refreshed');
+};
+
+// ------------------------------------------------------------------ area
+function areaDisplayId() { return (S.area && S.area.display_id) || S.display_id; }
+
+function renderArea() {
+  const holder = $('#areaDisplays');
+  const did = areaDisplayId();
+  holder.innerHTML = sources.displays.map((d) => `<button data-v="${d.id}">${esc(d.name)}</button>`).join('');
+  bindSeg(holder, did, (v) => {
+    save({ display_id: Number(v), area: null }).then(renderArea);
+  });
+  const disp = sources.displays.find((d) => d.id === did) || sources.displays[0];
+  $('#areaDisplayName').textContent = disp ? `${disp.pixel_width} × ${disp.pixel_height}` : '';
+  const url = disp && thumbs.get('display:' + disp.id);
+  $('#areaPreview').style.backgroundImage = url ? `url(${url})` : '';
+  if (disp && !url) fillThumb('display', disp.id, 420);
+  const a = S.area;
+  const sel = $('#areaSel');
+  if (a && disp && a.display_id === disp.id) {
+    sel.classList.remove('hidden');
+    sel.style.left = (a.x / disp.width) * 100 + '%';
+    sel.style.top = (a.y / disp.height) * 100 + '%';
+    sel.style.width = (a.width / disp.width) * 100 + '%';
+    sel.style.height = (a.height / disp.height) * 100 + '%';
+    const scale = disp.pixel_width / disp.width;
+    $('#areaSize').textContent = `${Math.round(a.width * scale)} × ${Math.round(a.height * scale)}`;
+    $('#areaSub').textContent = `Starts at ${Math.round(a.x)}, ${Math.round(a.y)} on ${disp.name}`;
+    $('#pickArea').innerHTML = icon('crop') + 'Change area';
+  } else {
+    sel.classList.add('hidden');
+    $('#areaSize').textContent = 'No area selected';
+    $('#areaSub').textContent = 'Drag on screen to choose exactly what to record.';
+    $('#pickArea').innerHTML = icon('crop') + 'Select area on screen';
+  }
+}
+$('#pickArea').onclick = () => invoke('select_area', { displayId: areaDisplayId() ?? null }).catch((e) => toast(String(e), 'err'));
+
+// ------------------------------------------------------------------ camera
+function renderCameraOptions() {
+  const sel = $('#camSelect');
+  sel.innerHTML = devices.cameras.length
+    ? devices.cameras.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')
+    : '<option value="">No camera found</option>';
+  if (S.camera_id && devices.cameras.find((c) => c.id === S.camera_id)) sel.value = S.camera_id;
+  else if (devices.cameras[0]) {
+    sel.value = devices.cameras[0].id;
+    save({ camera_id: devices.cameras[0].id, camera_name: devices.cameras[0].name });
+  }
+  sel.onchange = () => {
+    const c = devices.cameras.find((x) => x.id === sel.value);
+    save({ camera_id: sel.value, camera_name: c ? c.name : '' });
+  };
+  paintCamEnabled();
+}
+function paintCamEnabled() {
+  $('#camEnabled').checked = !!S.camera_enabled;
+  $('#camOptions').classList.toggle('hidden', !S.camera_enabled);
+  $('#camOffHint').classList.toggle('hidden', !!S.camera_enabled);
+}
+$('#camEnabled').onchange = async (e) => {
+  const on = e.target.checked;
+  await save({ camera_enabled: on });
+  paintCamEnabled();
+  try {
+    if (on) await invoke('open_camera'); else await invoke('close_camera');
+  } catch (err) { toast(String(err), 'err'); }
+};
+
+// ------------------------------------------------------------------ microphone + meter
+let meter = { stream: null, ctx: null, raf: 0 };
+let meterGen = 0;
+function stopMeter() {
+  meterGen++;
+  cancelAnimationFrame(meter.raf);
+  meter.stream?.getTracks().forEach((t) => t.stop());
+  meter.ctx?.close().catch(() => {});
+  meter = { stream: null, ctx: null, raf: 0 };
+  $('#micMeter').style.width = '0%';
+}
+// The meter only opens the microphone on request (Test button / mic change) and for a
+// short time, so the mic indicator isn't on and Bluetooth headsets don't drop to call quality.
+let meterTimer = 0;
+async function startMeter(run = false) {
+  stopMeter();
+  clearTimeout(meterTimer);
+  const gen = meterGen;
+  $('#micTest').textContent = 'Test';
+  if (!S.mic_id || state !== 'idle' || document.hidden || !run) { $('#micMeterWrap').classList.toggle('hidden', !S.mic_id); return; }
+  $('#micMeterWrap').classList.remove('hidden');
+  $('#micTest').textContent = 'Stop';
+  meterTimer = setTimeout(() => startMeter(false), 10000);
+  try {
+    let constraints = { audio: true };
+    if (S.mic_id !== 'default') {
+      const name = (devices.microphones.find((m) => m.id === S.mic_id) || {}).name;
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const match = list.find((d) => d.kind === 'audioinput' && name && d.label && (d.label === name || d.label.includes(name) || name.includes(d.label)));
+      if (match) constraints = { audio: { deviceId: { exact: match.deviceId } } };
+    }
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (gen !== meterGen) { stream.getTracks().forEach((t) => t.stop()); return; } // superseded
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    meter = { stream, ctx, raf: 0 };
+    const tick = () => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      const rms = Math.sqrt(sum / buf.length);
+      const level = Math.min(1, Math.max(0, (20 * Math.log10(rms + 1e-6) + 60) / 60));
+      $('#micMeter').style.width = (level * 100).toFixed(1) + '%';
+      if (gen === meterGen) meter.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (e) {
+    $('#micTest').textContent = 'Test';
+    showError(e && e.name === 'NotAllowedError'
+      ? 'Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone.'
+      : 'Couldn’t open this microphone. It may be unplugged or in use by another app.');
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) startMeter(false); });
+window.addEventListener('blur', () => startMeter(false));
+$('#micTest').onclick = () => startMeter(!meter.stream);
+
+function renderMics() {
+  const sel = $('#micSelect');
+  sel.innerHTML = `<option value="">No microphone</option><option value="default">System default</option>` +
+    devices.microphones.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+  sel.value = S.mic_id ?? '';
+  if (sel.value !== (S.mic_id ?? '')) {
+    // The saved microphone is no longer connected: really switch to the default one.
+    sel.value = 'default';
+    save({ mic_id: 'default' });
+  }
+  const btHint = () => {
+    const m = devices.microphones.find((d) => d.id === sel.value);
+    $('#btHint').classList.toggle('hidden', !(m && m.bluetooth));
+  };
+  btHint();
+  sel.onchange = async () => { await save({ mic_id: sel.value }); btHint(); renderVolumes(); startMeter(true); };
+}
+
+// Separate volumes for the microphone and system audio (percent; 100 = as captured).
+function renderVolumes() {
+  const pct = (v) => (v === 0 ? 'Muted' : numFmt(0).format(v) + '%');
+  const bind = (id, key) => {
+    const el = bindRange(id, S[key] ?? 100, pct, async (v) => { await save({ [key]: v }); volHint(); renderSummary(); });
+    el.ondblclick = async () => { el.value = 100; $('#' + id + 'Val').textContent = pct(100); await save({ [key]: 100 }); volHint(); renderSummary(); };
+  };
+  bind('micVol', 'mic_volume');
+  bind('sysVol', 'system_volume');
+  $('#micVolWrap').classList.toggle('hidden', !S.mic_id);
+  $('#sysVolWrap').classList.toggle('hidden', !S.system_audio);
+  volHint();
+}
+function volHint() {
+  const custom = (S.mic_id && (S.mic_volume ?? 100) !== 100) || (S.system_audio && (S.system_volume ?? 100) !== 100);
+  $('#volHint').classList.toggle('hidden', !custom);
+}
+
+// ------------------------------------------------------------------ record panel
+function renderRecordPanel() {
+  setMode(S.mode || 'display', false);
+  bindSwitch('sysAudio', S.system_audio, async (v) => { await save({ system_audio: v }); renderVolumes(); });
+  renderVolumes();
+  bindSwitch('hideIcons', S.hide_icons, (v) => save({ hide_icons: v }));
+  bindSwitch('camMirror', S.camera_mirror, (v) => save({ camera_mirror: v }));
+  bindSeg($('#countdownSeg'), S.countdown, (v) => save({ countdown: Number(v) }));
+  bindSeg($('#camShape'), S.camera_shape, async (v) => { await save({ camera_shape: v }); invoke('resize_camera'); });
+  bindRange('camSize', S.camera_size, (v) => v + ' px', async (v) => { await save({ camera_size: v }); invoke('resize_camera'); });
+  $('#prompterOn').onchange = async (e) => {
+    try { await invoke(e.target.checked ? 'open_prompter' : 'close_prompter'); }
+    catch (err) { e.target.checked = !e.target.checked; showError(err); }
+  };
+  paintCamEnabled();
+}
+
+function renderSummary() {
+  const el = $('#summary');
+  if (!el || !S.mode) return;
+  if ($('#qualityOut')) $('#qualityOut').textContent = outputLabel();
+  const chips = [];
+  if (S.mode === 'display') {
+    const d = sources.displays.find((x) => x.id === S.display_id);
+    chips.push([icon('monitor'), d ? d.name : 'Display', true]);
+  } else if (S.mode === 'window') {
+    const w = sources.windows.find((x) => x.id === S.window_id);
+    chips.push([icon('window'), w ? w.app : 'Pick a window', !!w]);
+  } else {
+    chips.push([icon('crop'), S.area ? `${Math.round(S.area.width)}×${Math.round(S.area.height)} area` : 'Pick an area', !!S.area]);
+  }
+  chips.push([icon('camera'), 'Camera', !!S.camera_enabled]);
+  const mic = S.mic_id ? (S.mic_id === 'default' ? 'Mic' : (devices.microphones.find((m) => m.id === S.mic_id) || {}).name || 'Mic') : 'Mic';
+  const vol = (v) => ((v ?? 100) === 100 ? '' : ' · ' + ((v ?? 100) === 0 ? 'muted' : numFmt(0).format(v) + '%'));
+  chips.push([icon('mic'), mic + (S.mic_id ? vol(S.mic_volume) : ''), !!S.mic_id]);
+  chips.push([icon('speaker'), 'System audio' + (S.system_audio ? vol(S.system_volume) : ''), !!S.system_audio]);
+  if (prompterOpen) chips.push([icon('script'), 'Prompter', true]);
+  el.innerHTML = chips.map(([i, t, on]) => `<span class="chip ${on ? '' : 'off'}">${i}${esc(t)}</span>`).join('');
+}
+
+/** Shows the main window (it may be hidden when started from the shortcut or menu bar). */
+function surface() { return invoke('show_main_window').catch(() => {}); }
+
+let starting = false;
+async function startRecording() {
+  if (state !== 'idle' || starting) return;
+  starting = true;
+  try { await startRecordingInner(); } finally { starting = false; }
+}
+async function startRecordingInner() {
+  const perms = await invoke('get_permissions');
+  if (!perms.screen) {
+    await surface(); go('settings');
+    return showError('Cuecast needs Screen Recording permission. Allow it in System Settings, then quit and reopen Cuecast.');
+  }
+  // Re-check sources so a closed window or unplugged display is caught before the countdown.
+  await loadSources();
+  if (S.mode === 'window' && !sources.windows.find((w) => w.id === S.window_id)) {
+    await surface(); go('record'); setMode('window');
+    return showError(S.window_id ? 'That window was closed. Pick another window to record.' : 'Pick a window to record first.');
+  }
+  if (S.mode === 'area' && !S.area) {
+    await surface(); go('record'); setMode('area');
+    return showError('Select an area on screen first.');
+  }
+  if (S.mic_id && (perms.microphone === 'denied' || perms.microphone === 'restricted')) {
+    await surface(); go('record');
+    return showError('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or choose “No microphone”.');
+  }
+  if (S.camera_enabled && (perms.camera === 'denied' || perms.camera === 'restricted')) {
+    await surface(); go('record');
+    return showError('Camera access is blocked. Allow it in System Settings → Privacy & Security → Camera, or turn the camera off.');
+  }
+  if (S.mic_id && perms.microphone === 'prompt') await invoke('request_permission', { kind: 'microphone' });
+  if (S.camera_enabled && perms.camera === 'prompt') await invoke('request_permission', { kind: 'camera' });
+  const args = {
+    mode: S.mode,
+    display_id: S.mode === 'area' ? areaDisplayId() : S.display_id,
+    window_id: S.window_id,
+    area: S.mode === 'area' ? { x: S.area.x, y: S.area.y, width: S.area.width, height: S.area.height } : null,
+    mic_id: S.mic_id || null,
+    system_audio: !!S.system_audio,
+    system_volume: (S.system_volume ?? 100) / 100,
+    mic_volume: (S.mic_volume ?? 100) / 100,
+    show_cursor: !!S.show_cursor,
+    show_clicks: !!S.show_clicks,
+    fps: Number(S.fps) || 60,
+    codec: S.codec || 'h264',
+    format: S.format || 'mp4',
+    resolution: String(S.resolution || 'native'),
+    camera: !!S.camera_enabled,
+    hide_icons: !!S.hide_icons,
+    countdown: Number(S.countdown) || 0,
+    prompter_auto: !!(S.prompter && S.prompter.auto_start),
+  };
+  stopMeter();
+  state = 'starting';
+  reachedRecording = false;
+  $('#recordBtn').disabled = true;
+  try {
+    await invoke('start_recording', { args });
+  } catch (e) {
+    state = 'idle';
+    showError(String(e));
+    startMeter();
+  } finally {
+    $('#recordBtn').disabled = false;
+  }
+}
+$('#recordBtn').onclick = startRecording;
+
+// ------------------------------------------------------------------ teleprompter page
+function words(t) { return (t.trim().match(/\S+/g) || []).length; }
+function updateWordStats() {
+  const n = words($('#tpText').value);
+  $('#tpWords').textContent = n.toLocaleString();
+  $('#tpTime').textContent = fmtTime((n / 140) * 60);
+}
+// Local edits win: `pendingText` holds text typed but not yet echoed back.
+let pendingText = null;
+let textTimer = 0;
+async function flushText() {
+  clearTimeout(textTimer);
+  if (pendingText === null) return;
+  const text = pendingText;
+  await save({ prompter: { text } });
+  if (pendingText === text) pendingText = null;
+}
+$('#tpText').oninput = () => {
+  pendingText = $('#tpText').value;
+  updateWordStats();
+  clearTimeout(textTimer);
+  textTimer = setTimeout(flushText, 250);
+};
+$('#tpText').onblur = flushText;
+
+function renderPrompterControls() {
+  const p = S.prompter || {};
+  if (pendingText === null && document.activeElement !== $('#tpText') && $('#tpText').value !== p.text) $('#tpText').value = p.text || '';
+  updateWordStats();
+  bindRange('tpFont', p.font_size, (v) => v + ' pt', (v) => save({ prompter: { font_size: v } }));
+  bindRange('tpSpeed', p.speed, (v) => v, (v) => save({ prompter: { speed: v } }));
+  bindRange('tpLine', p.line_height, (v) => v.toFixed(2), (v) => save({ prompter: { line_height: v } }));
+  bindRange('tpOpacity', p.opacity, (v) => Math.round(v * 100) + '%', (v) => save({ prompter: { opacity: v } }));
+  bindSeg($('#tpAlign'), p.align, (v) => save({ prompter: { align: v } }));
+  bindSwitch('tpAuto', p.auto_start, (v) => save({ prompter: { auto_start: v } }));
+  bindSwitch('tpGuide', p.guide, (v) => save({ prompter: { guide: v } }));
+  bindSwitch('tpMirror', p.mirror, (v) => save({ prompter: { mirror: v } }));
+}
+function paintPrompterButtons() {
+  $('#tpOpen').innerHTML = prompterOpen ? icon('eyeoff') + 'Hide Teleprompter' : icon('eye') + 'Show Teleprompter';
+  $('#tpPlay').innerHTML = prompterPlaying ? icon('pause') + 'Pause' : icon('play') + 'Play';
+  $('#prompterOn').checked = prompterOpen;
+  renderSummary();
+}
+$('#tpOpen').onclick = async () => { await flushText(); invoke('toggle_prompter'); };
+function waitForPrompter(ms = 2000) {
+  return new Promise((resolve) => {
+    let unlisten = null;
+    const done = () => { clearTimeout(t); if (unlisten) unlisten(); resolve(); };
+    const t = setTimeout(done, ms);
+    window.__TAURI__.event.once('prompter-ready', done).then((u) => (unlisten = u));
+  });
+}
+$('#tpPlay').onclick = async () => {
+  await flushText();
+  const status = await invoke('recording_status');
+  if (!status.prompter_open) {
+    const ready = waitForPrompter();
+    await invoke('open_prompter');
+    await ready;
+  }
+  invoke('prompter_control', { action: 'toggle' });
+};
+$('#tpRestart').onclick = () => invoke('prompter_control', { action: 'restart' });
+
+// ------------------------------------------------------------------ library
+let libraryGen = 0;
+async function confirmDialog(message) {
+  const d = window.__TAURI__.dialog;
+  if (d && d.ask) return d.ask(message, { title: 'Cuecast', kind: 'warning', okLabel: 'Move to Trash', cancelLabel: 'Cancel' });
+  return confirm(message);
+}
+async function loadLibrary() {
+  const gen = ++libraryGen;
+  const files = await invoke('list_recordings');
+  if (gen !== libraryGen) return;
+  $('#libCount').textContent = files.length || '';
+  $('#libSub').textContent = files.length ? `${files.length} recording${files.length > 1 ? 's' : ''} · ${S.output_dir}` : S.output_dir;
+  $('#libEmpty').classList.toggle('hidden', files.length > 0);
+  const grid = $('#libGrid');
+  grid.innerHTML = files.map((f, i) => `
+    <div class="vid" data-i="${i}">
+      <div class="thumb" data-open="${i}" role="button" tabindex="0" aria-label="Play ${esc(f.name)}"><span class="dur hidden"></span><div class="play"><div>${icon('play')}</div></div></div>
+      <div class="info"><div class="n" dir="auto" title="${esc(f.name)}">${esc(f.name)}</div>
+        <div class="s"><span>${fmtDate(f.modified)}</span><span>·</span><span>${fmtSize(f.size)}</span></div></div>
+      <div class="actions">
+        <button class="btn sm ghost" data-reveal="${i}">${icon('folder')}Finder</button>
+        <button class="btn sm ghost danger" data-trash="${i}">${icon('trash')}Delete</button>
+      </div>
+    </div>`).join('');
+  $$('[data-open]', grid).forEach((el) => {
+    el.onclick = () => invoke('open_file', { path: files[el.dataset.open].path });
+    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.onclick(); } };
+  });
+  $$('[data-reveal]', grid).forEach((el) => (el.onclick = () => invoke('reveal_file', { path: files[el.dataset.reveal].path })));
+  $$('[data-trash]', grid).forEach((el) => (el.onclick = async () => {
+    const f = files[el.dataset.trash];
+    if (!(await confirmDialog(`Move “${f.name}” to the Trash?`))) return;
+    try { await invoke('trash_file', { path: f.path }); toast('Moved to Trash'); loadLibrary(); }
+    catch (e) { toast(String(e), 'err'); }
+  }));
+  const queue = files.map((f, i) => [f, i]);
+  const worker = async () => {
+    for (let job; (job = queue.shift()); ) {
+      if (gen !== libraryGen) return;
+      await fillCard(job[0], job[1]);
+    }
+  };
+  const fillCard = async (f, i) => {
+    const key = f.path + '|' + f.modified + '|' + f.size;
+    let meta = metaCache.get(key);
+    if (!meta) { meta = await invoke('recording_meta', { path: f.path }); metaCache.set(key, meta); }
+    if (gen !== libraryGen) return; // a newer refresh replaced these cards
+    const card = $(`.vid[data-i="${i}"]`, grid);
+    if (!card) return;
+    const th = $('.thumb', card);
+    if (meta.thumbnail) th.style.backgroundImage = `url(${meta.thumbnail})`;
+    const dur = $('.dur', card);
+    if (meta.duration > 0) { dur.textContent = fmtTime(meta.duration); dur.classList.remove('hidden'); }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+}
+const metaCache = new Map();
+$('#libRefresh').onclick = loadLibrary;
+$('#libFolder').onclick = () => invoke('open_output_dir');
+
+// ------------------------------------------------------------------ settings page
+async function renderSettings() {
+  // LRM marks keep slashes in place inside the right-to-left truncation container.
+  $('#outDir').textContent = '\u200E' + S.output_dir + '\u200E';
+  $('#outDir').title = S.output_dir;
+  bindSeg($('#fmtSeg'), S.format, (v) => save({ format: v }));
+  renderQuality();
+  bindSwitch('showCursor', S.show_cursor, (v) => save({ show_cursor: v }));
+  bindSwitch('showClicks', S.show_clicks, (v) => save({ show_clicks: v }));
+  renderPermissions();
+}
+$('#outReveal').onclick = () => invoke('open_output_dir');
+$('#outChange').onclick = async () => {
+  let dir = null;
+  try {
+    if (window.__TAURI__.dialog) dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: S.output_dir, title: 'Choose recordings folder' });
+    else dir = await invoke('plugin:dialog|open', { options: { directory: true, defaultPath: S.output_dir } });
+  } catch (e) { toast(String(e), 'err'); }
+  if (dir) { await save({ output_dir: dir }); renderSettings(); toast('Recordings will be saved to ' + dir); }
+};
+
+async function renderPermissions() {
+  const p = await invoke('get_permissions');
+  $('#permBanner').classList.toggle('hidden', !!p.screen);
+  const rows = [
+    ['screen', 'Screen & System Audio Recording', 'Required to capture your screen', p.screen ? 'granted' : 'denied'],
+    ['microphone', 'Microphone', 'To record your voice', p.microphone],
+    ['camera', 'Camera', 'For the camera bubble', p.camera],
+  ];
+  const label = { granted: ['ok', 'Allowed'], denied: ['bad', 'Not allowed'], restricted: ['bad', 'Restricted'], prompt: ['warn', 'Not requested'] };
+  $('#permList').innerHTML = rows.map(([k, t, d, st]) => {
+    const [cls, txt] = label[st] || label.prompt;
+    const btn = st === 'granted' ? '' : st === 'prompt'
+      ? `<button class="btn sm" data-req="${k}">Allow</button>`
+      : `<button class="btn sm" data-open="${k}">Open Settings</button>`;
+    return `<div class="row"><div class="label"><div class="t">${t}</div><div class="d">${d}</div></div>
+      <span class="status ${cls}"><i></i>${txt}</span>${btn}</div>`;
+  }).join('');
+  $$('[data-req]', $('#permList')).forEach((b) => (b.onclick = async () => {
+    await invoke('request_permission', { kind: b.dataset.req });
+    renderPermissions();
+    if (b.dataset.req !== 'screen') { devices = await invoke('list_devices'); renderMics(); renderCameraOptions(); }
+  }));
+  $$('[data-open]', $('#permList')).forEach((b) => (b.onclick = () => invoke('open_privacy_settings', { kind: b.dataset.open })));
+  return p;
+}
+$('#permGrant').onclick = async () => {
+  const ok = await invoke('request_permission', { kind: 'screen' });
+  if (!ok) invoke('open_privacy_settings', { kind: 'screen' });
+};
+$('#permRelaunch').onclick = () => invoke('relaunch');
+$('#openLogs').onclick = () => invoke('open_log_folder');
+$('#openAck').onclick = () => invoke('open_acknowledgements').catch(showError);
+
+// ------------------------------------------------------------------ updates
+async function checkUpdates(manual) {
+  if (!(await invoke('updates_enabled').catch(() => false))) return;
+  $('#updRow').classList.remove('hidden');
+  if (!manual && Date.now() - Number(localStorage.lastUpdateCheck || 0) < 864e5) return;
+  localStorage.lastUpdateCheck = Date.now();
+  try {
+    const v = await invoke('check_update');
+    if (!v) { if (manual) toast('Cuecast is up to date.'); $('#updText').textContent = 'You have the latest version'; return; }
+    $('#updText').textContent = `Version ${v} is available`;
+    const ok = await window.__TAURI__.dialog.ask(`Cuecast ${v} is available. Install it now? Cuecast will restart.`,
+      { title: 'Update available', okLabel: 'Install & Restart', cancelLabel: 'Later' });
+    if (ok) { toast('Downloading update…'); await invoke('install_update'); }
+  } catch (e) { if (manual) showError('Couldn’t check for updates: ' + e); }
+}
+$('#updCheck').onclick = () => checkUpdates(true);
+
+// ------------------------------------------------------------------ recording lifecycle
+async function showDone(path) {
+  $('#donePath').textContent = path;
+  $('#doneThumb').style.backgroundImage = '';
+  $('#doneOverlay').classList.add('show');
+  setTimeout(() => $('#doneOpen').focus(), 50);
+  $('#doneOpen').onclick = () => invoke('open_file', { path });
+  $('#doneReveal').onclick = () => invoke('reveal_file', { path });
+  const meta = await invoke('recording_meta', { path });
+  if (meta.thumbnail) $('#doneThumb').style.backgroundImage = `url(${meta.thumbnail})`;
+  if (meta.duration) $('#donePath').textContent = `${fmtTime(meta.duration)} · ${Math.round(meta.width)}×${Math.round(meta.height)} · ${path.split('/').pop()}`;
+}
+$('#doneClose').onclick = () => $('#doneOverlay').classList.remove('show');
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('#doneOverlay').classList.remove('show');
+});
+
+listen('recording-state', (e) => {
+  const p = e.payload || {};
+  state = p.state === 'idle' ? 'idle' : p.state;
+  if (p.state === 'recording') reachedRecording = true;
+  $('#procOverlay').classList.toggle('show', p.state === 'processing');
+  if (p.state === 'idle') {
+    if (p.error) showError(p.error, reachedRecording && !p.finished ? 'Recording stopped: ' : '');
+    if (p.warning) showError(p.warning);
+    if (p.finished) showDone(p.path);
+    else if (p.discarded) toast('Recording discarded');
+    else if (p.cancelled) toast('Recording cancelled');
+    reachedRecording = false;
+    loadLibrary();
+  }
+});
+listen('shortcut-start', () => startRecording());
+listen('area-selected', async (e) => {
+  if (!e.payload) return;
+  await save({ area: e.payload, display_id: e.payload.display_id, mode: 'area' });
+  setMode('area', false);
+  renderArea();
+});
+listen('prompter-visibility', (e) => { prompterOpen = !!e.payload; if (!prompterOpen) prompterPlaying = false; paintPrompterButtons(); });
+listen('prompter-status', (e) => { prompterPlaying = !!(e.payload && e.payload.playing); paintPrompterButtons(); });
+listen('settings-changed', (e) => {
+  const patch = e.payload.patch || {};
+  S = e.payload.settings;
+  if ('camera_enabled' in patch) paintCamEnabled();
+  if ('camera_shape' in patch || 'camera_size' in patch || 'camera_mirror' in patch) renderRecordPanel();
+  if (patch.prompter && !('text' in patch.prompter)) renderPrompterControls();
+  renderSummary();
+});
+
+// ------------------------------------------------------------------ boot
+(async function boot() {
+  hydrateIcons();
+  S = await invoke('get_settings');
+  renderRecordPanel();
+  renderQuality();
+  renderPrompterControls();
+  paintPrompterButtons();
+  const perms = await renderPermissions();
+  devices = await invoke('list_devices');
+  renderMics();
+  renderCameraOptions();
+  if (perms.screen) await loadSources();
+  else { renderDisplays(); renderSummary(); }
+  loadLibrary();
+  startMeter(false);
+  checkUpdates(false);
+  // Startup problems / recovered recordings reported by the backend.
+  setTimeout(async () => {
+    for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);
+    loadLibrary();
+  }, 1500);
+  if (S.camera_enabled) invoke('open_camera').catch(() => {});
+  window.addEventListener('focus', async () => {
+    const p = await invoke('get_permissions');
+    $('#permBanner').classList.toggle('hidden', !!p.screen);
+    if (p.screen && !sources.displays.length) loadSources();
+  });
+})();

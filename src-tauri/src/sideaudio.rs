@@ -1,0 +1,338 @@
+//! Separate system-audio and microphone recordings, so their volumes can be set
+//! independently. ScreenCaptureKit's `SCRecordingOutput` always writes one mixed
+//! audio track; the same stream also hands us system audio and microphone as
+//! separate sample buffers, which are saved here (one pair of files per segment).
+//! When recording stops they are lined up with the movie and remixed at the
+//! chosen volumes (see `media::remix_audio`). The movie's own mix stays as the
+//! fallback, so a problem here can never cost the recording.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2_av_foundation::*;
+use objc2_avf_audio::{AVEncoderBitRateKey, AVFormatIDKey, AVNumberOfChannelsKey, AVSampleRateKey};
+use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMSampleBuffer};
+
+use crate::capture::{lock, SendBox};
+use crate::media::{file_url, num_f64, num_u32, settings_dict};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    System,
+    Mic,
+}
+
+/// A finished side recording: file + host-clock time (s) of its first sample.
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub path: PathBuf,
+    pub origin: f64,
+}
+
+/// Side recordings belonging to one movie segment.
+#[derive(Clone, Debug, Default)]
+pub struct Side {
+    pub system: Option<Track>,
+    pub mic: Option<Track>,
+    /// Host-clock time (s) at which the segment's movie started (estimate).
+    pub video_origin: Option<f64>,
+}
+
+impl Side {
+    pub fn files(&self) -> Vec<PathBuf> {
+        [&self.system, &self.mic].iter().filter_map(|t| t.as_ref().map(|t| t.path.clone())).collect()
+    }
+}
+
+struct Writer {
+    writer: Retained<AVAssetWriter>,
+    input: Retained<AVAssetWriterInput>,
+    path: PathBuf,
+    origin: f64,
+}
+
+struct Entry {
+    /// Stream (address) whose buffers belong to this segment.
+    stream: usize,
+    /// Recording output (address) of this segment's movie.
+    output: usize,
+    open: bool,
+    /// Its files are being (or have been) finished.
+    closing: bool,
+    base: PathBuf,
+    system: Option<Writer>,
+    mic: Option<Writer>,
+    failed: bool,
+    video_origin: Option<f64>,
+}
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static GAINS: Mutex<(f64, f64)> = Mutex::new((1.0, 1.0));
+
+/// (system, microphone) volume of the current recording.
+pub fn gains() -> (f64, f64) {
+    *lock(&GAINS)
+}
+
+static ENTRIES: Mutex<Vec<SendBox<Entry>>> = Mutex::new(Vec::new());
+
+/// Starts a new session. Side recording only runs when a custom volume is set.
+pub fn reset(enabled: bool, system_gain: f64, mic_gain: f64) {
+    ENABLED.store(enabled, Ordering::SeqCst);
+    *lock(&GAINS) = (system_gain.clamp(0.0, 2.0), mic_gain.clamp(0.0, 2.0));
+    lock(&ENTRIES).clear();
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::SeqCst)
+}
+
+/// Side file path for segment file `seg` (hidden, next to it).
+fn side_path(seg: &Path, src: Source) -> PathBuf {
+    let name = seg.file_stem().and_then(|s| s.to_str()).unwrap_or(".Cuecast");
+    seg.with_file_name(format!("{name}.{}.m4a", if src == Source::System { "system" } else { "mic" }))
+}
+
+/// A new segment `index` (file `seg`) starts recording on `stream` via `output`.
+pub fn begin(index: usize, stream: usize, output: usize, seg: &Path) {
+    if !enabled() {
+        return;
+    }
+    let mut entries = lock(&ENTRIES);
+    while entries.len() < index {
+        entries.push(SendBox(Entry {
+            stream: 0,
+            output: 0,
+            open: false,
+            closing: false,
+            base: PathBuf::new(),
+            system: None,
+            mic: None,
+            failed: true,
+            video_origin: None,
+        }));
+    }
+    let e = Entry {
+        stream,
+        output,
+        open: true,
+        closing: false,
+        base: seg.to_path_buf(),
+        system: None,
+        mic: None,
+        failed: false,
+        video_origin: None,
+    };
+    if entries.len() == index {
+        entries.push(SendBox(e));
+    } else {
+        entries[index] = SendBox(e);
+    }
+}
+
+/// Called when a recording output reports that it started writing.
+pub fn output_started(output: usize) {
+    if !enabled() {
+        return;
+    }
+    let now = host_now();
+    for e in lock(&ENTRIES).iter_mut() {
+        if e.0.output == output && e.0.video_origin.is_none() {
+            e.0.video_origin = Some(now);
+        }
+    }
+}
+
+pub fn host_now() -> f64 {
+    unsafe { objc2_core_media::CMClock::host_time_clock().time().seconds() }
+}
+
+/// A sample buffer of `src` audio arrived from `stream`.
+pub fn on_buffer(stream: usize, src: Source, buf: &CMSampleBuffer) {
+    if !enabled() {
+        return;
+    }
+    let mut entries = lock(&ENTRIES);
+    // The newest open segment fed by this stream (during a chunk switch two
+    // streams run at once, each feeding its own segment).
+    let Some(e) = entries.iter_mut().rev().find(|e| e.0.open && e.0.stream == stream) else { return };
+    let e = &mut e.0;
+    if e.failed {
+        return;
+    }
+    let slot = if src == Source::System { &mut e.system } else { &mut e.mic };
+    unsafe {
+        if slot.is_none() {
+            match create_writer(&side_path(&e.base, src), buf) {
+                Ok(w) => *slot = Some(w),
+                Err(err) => {
+                    log::warn!("side audio ({src:?}) unavailable: {err}");
+                    e.failed = true;
+                    return;
+                }
+            }
+        }
+        let Some(w) = slot.as_ref() else { return };
+        if w.writer.status() != AVAssetWriterStatus::Writing {
+            e.failed = true;
+            return;
+        }
+        // Real-time input: if the encoder is momentarily busy the buffer is
+        // dropped (the movie's own mix is the fallback).
+        if w.input.isReadyForMoreMediaData() && !w.input.appendSampleBuffer(buf) {
+            log::warn!("side audio ({src:?}) append failed");
+            e.failed = true;
+        }
+    }
+}
+
+unsafe fn create_writer(path: &Path, buf: &CMSampleBuffer) -> Result<Writer, String> {
+    let _ = std::fs::remove_file(path);
+    let fmt = buf.format_description().ok_or("no audio format")?;
+    let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
+    if asbd.is_null() {
+        return Err("not an audio buffer".into());
+    }
+    let channels = (*asbd).mChannelsPerFrame.clamp(1, 2);
+    let rate = if (*asbd).mSampleRate > 0.0 { (*asbd).mSampleRate } else { 48_000.0 };
+    let ftype = AVFileTypeAppleM4A.ok_or("m4a type")?;
+    let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&file_url(path), ftype)
+        .map_err(|e| e.localizedDescription().to_string())?;
+    let settings = settings_dict(&[
+        (AVFormatIDKey, num_u32(u32::from_be_bytes(*b"aac "))),
+        (AVSampleRateKey, num_f64(rate)),
+        (AVNumberOfChannelsKey, num_u32(channels)),
+        (AVEncoderBitRateKey, num_u32(if channels == 1 { 128_000 } else { 192_000 })),
+    ]);
+    let audio_type = AVMediaTypeAudio.ok_or("audio type")?;
+    let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings_sourceFormatHint(
+        audio_type,
+        Some(&settings),
+        Some(&fmt),
+    );
+    input.setExpectsMediaDataInRealTime(true);
+    if !writer.canAddInput(&input) {
+        return Err("cannot add audio input".into());
+    }
+    writer.addInput(&input);
+    if !writer.startWriting() {
+        return Err(writer.error().map(|e| e.localizedDescription().to_string()).unwrap_or_default());
+    }
+    let pts = buf.presentation_time_stamp();
+    writer.startSessionAtSourceTime(pts);
+    Ok(Writer { writer, input, path: path.to_path_buf(), origin: pts.seconds() })
+}
+
+/// Stops feeding segment `index` and finishes its files.
+pub fn end(index: usize) {
+    let (system, mic) = {
+        let mut entries = lock(&ENTRIES);
+        let Some(e) = entries.get_mut(index) else { return };
+        e.0.open = false;
+        if std::mem::replace(&mut e.0.closing, true) {
+            return; // already finishing elsewhere
+        }
+        (e.0.system.as_ref().map(|w| (w.writer.clone(), w.input.clone())), e.0.mic.as_ref().map(|w| (w.writer.clone(), w.input.clone())))
+    };
+    for (writer, input) in [system, mic].into_iter().flatten() {
+        unsafe { finish(&writer, &input) };
+    }
+}
+
+/// Stops feeding segment `index` now and finishes its files in the background.
+pub fn end_later(index: usize) {
+    if let Some(e) = lock(&ENTRIES).get_mut(index) {
+        e.0.open = false;
+    }
+    std::thread::spawn(move || end(index));
+}
+
+/// Drops segment `index` (it was never recorded).
+pub fn discard(index: usize) {
+    let mut entries = lock(&ENTRIES);
+    if let Some(e) = entries.get_mut(index) {
+        e.0.open = false;
+        e.0.failed = true;
+        for w in [e.0.system.take(), e.0.mic.take()].into_iter().flatten() {
+            unsafe { w.writer.cancelWriting() };
+            let _ = std::fs::remove_file(&w.path);
+        }
+    }
+    if entries.len() == index + 1 {
+        entries.pop();
+    }
+}
+
+/// Finishes every open segment (recording stopped).
+pub fn end_all() {
+    let n = lock(&ENTRIES).len();
+    for i in 0..n {
+        end(i);
+    }
+}
+
+unsafe fn finish(writer: &AVAssetWriter, input: &AVAssetWriterInput) {
+    if writer.status() != AVAssetWriterStatus::Writing {
+        return;
+    }
+    input.markAsFinished();
+    let (tx, rx) = mpsc::channel::<()>();
+    let tx = Mutex::new(Some(tx));
+    let block = RcBlock::new(move || {
+        if let Some(tx) = lock(&tx).take() {
+            let _ = tx.send(());
+        }
+    });
+    writer.finishWritingWithCompletionHandler(&block);
+    if rx.recv_timeout(Duration::from_secs(20)).is_err() {
+        writer.cancelWriting();
+    }
+}
+
+/// The side recordings of every segment (index = segment index). Call after [`end_all`].
+pub fn take() -> Vec<Option<Side>> {
+    // Wait for files still being finished in the background (pause / chunk switch).
+    let deadline = std::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let busy = lock(&ENTRIES).iter().any(|e| {
+            [&e.0.system, &e.0.mic].iter().any(|w| {
+                w.as_ref().map(|w| unsafe { w.writer.status() == AVAssetWriterStatus::Writing }).unwrap_or(false)
+            })
+        });
+        if !busy || std::time::Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut entries = lock(&ENTRIES);
+    let out = entries
+        .iter()
+        .map(|e| {
+            let e = &e.0;
+            let done = |w: &Option<Writer>| {
+                w.as_ref().and_then(|w| unsafe {
+                    (w.writer.status() == AVAssetWriterStatus::Completed)
+                        .then(|| Track { path: w.path.clone(), origin: w.origin })
+                })
+            };
+            let side = Side { system: done(&e.system), mic: done(&e.mic), video_origin: e.video_origin };
+            if e.failed {
+                // Partial side audio can't be trusted; fall back to the movie's mix.
+                for p in side.files() {
+                    let _ = std::fs::remove_file(p);
+                }
+                None
+            } else if side.system.is_some() || side.mic.is_some() {
+                Some(side)
+            } else {
+                None
+            }
+        })
+        .collect();
+    entries.clear();
+    out
+}
