@@ -33,7 +33,12 @@ define_class!(
 
     unsafe impl AVCaptureAudioDataOutputSampleBufferDelegate for Delegate {
         #[unsafe(method(captureOutput:didOutputSampleBuffer:fromConnection:))]
-        fn did_output(&self, _output: &AVCaptureOutput, buffer: &CMSampleBuffer, _c: &AVCaptureConnection) {
+        fn did_output(
+            &self,
+            _output: &AVCaptureOutput,
+            buffer: &CMSampleBuffer,
+            _c: &AVCaptureConnection,
+        ) {
             if unsafe { buffer.is_valid() && buffer.data_is_ready() } {
                 crate::sideaudio::on_own_mic(buffer);
             }
@@ -91,18 +96,28 @@ pub fn start(mic: &str) -> Result<(), String> {
         session.addOutput(&output);
         let delegate = Delegate::new();
         let queue = dispatch2::DispatchQueue::new("app.cuecast.ownmic", None);
-        output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue));
+        output.setSampleBufferDelegate_queue(
+            Some(ProtocolObject::from_ref(&*delegate)),
+            Some(&queue),
+        );
         session.startRunning();
         if !session.isRunning() {
             return Err("the microphone didn’t start".into());
         }
-        *lock(&RUNNING) = Some(SendBox(Running { session, _output: output, _delegate: delegate }));
+        *lock(&RUNNING) = Some(SendBox(Running {
+            session,
+            _output: output,
+            _delegate: delegate,
+        }));
     }
     Ok(())
 }
 
 pub fn is_running() -> bool {
-    lock(&RUNNING).as_ref().map(|r| unsafe { r.0.session.isRunning() }).unwrap_or(false)
+    lock(&RUNNING)
+        .as_ref()
+        .map(|r| unsafe { r.0.session.isRunning() })
+        .unwrap_or(false)
 }
 
 /// Stops it (no-op if it isn't running).

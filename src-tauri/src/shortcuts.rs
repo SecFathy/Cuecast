@@ -91,7 +91,9 @@ pub fn init(app: &AppHandle, settings: &Value) -> Option<String> {
     apply(app);
     let st = lock(&STATE);
     let accel = st.accels[Action::Record.index()].clone()?;
-    let ok = parse(&accel).map(|s| st.registered.contains(&s)).unwrap_or(false);
+    let ok = parse(&accel)
+        .map(|s| st.registered.contains(&s))
+        .unwrap_or(false);
     (!ok).then(|| {
         format!(
             "The {} shortcut is used by another app, so it won’t start recordings. Choose another one in Settings → Keyboard shortcuts, or use the Record button or the menu bar icon.",
@@ -103,7 +105,9 @@ pub fn init(app: &AppHandle, settings: &Value) -> Option<String> {
 /// Which action a pressed shortcut belongs to.
 pub fn action_of(sc: &Shortcut) -> Option<Action> {
     let st = lock(&STATE);
-    ACTIONS.into_iter().find(|a| st.accels[a.index()].as_deref().and_then(parse).as_ref() == Some(sc))
+    ACTIONS
+        .into_iter()
+        .find(|a| st.accels[a.index()].as_deref().and_then(parse).as_ref() == Some(sc))
 }
 
 /// Registers exactly the shortcuts that should be active now.
@@ -173,11 +177,34 @@ pub fn suspend(app: &AppHandle, on: bool) {
 
 /// Combinations macOS or every app relies on.
 const RESERVED: &[&str] = &[
-    "Cmd+KeyQ", "Cmd+KeyW", "Cmd+KeyH", "Cmd+KeyM", "Cmd+Tab", "Cmd+Space", "Ctrl+Space",
-    "Cmd+KeyC", "Cmd+KeyV", "Cmd+KeyX", "Cmd+KeyZ", "Cmd+KeyA", "Cmd+KeyS", "Cmd+KeyN",
-    "Cmd+KeyO", "Cmd+KeyP", "Cmd+KeyF", "Cmd+KeyT", "Cmd+Comma", "Cmd+Shift+KeyZ",
-    "Cmd+Shift+Digit3", "Cmd+Shift+Digit4", "Cmd+Shift+Digit5", "Cmd+Shift+Digit6",
-    "Cmd+Alt+Escape", "Cmd+Ctrl+KeyQ", "Cmd+Ctrl+KeyF", "Cmd+Ctrl+Space",
+    "Cmd+KeyQ",
+    "Cmd+KeyW",
+    "Cmd+KeyH",
+    "Cmd+KeyM",
+    "Cmd+Tab",
+    "Cmd+Space",
+    "Ctrl+Space",
+    "Cmd+KeyC",
+    "Cmd+KeyV",
+    "Cmd+KeyX",
+    "Cmd+KeyZ",
+    "Cmd+KeyA",
+    "Cmd+KeyS",
+    "Cmd+KeyN",
+    "Cmd+KeyO",
+    "Cmd+KeyP",
+    "Cmd+KeyF",
+    "Cmd+KeyT",
+    "Cmd+Comma",
+    "Cmd+Shift+KeyZ",
+    "Cmd+Shift+Digit3",
+    "Cmd+Shift+Digit4",
+    "Cmd+Shift+Digit5",
+    "Cmd+Shift+Digit6",
+    "Cmd+Alt+Escape",
+    "Cmd+Ctrl+KeyQ",
+    "Cmd+Ctrl+KeyF",
+    "Cmd+Ctrl+Space",
 ];
 
 /// Sets (or with None turns off) the shortcut of `action`. On success returns
@@ -192,21 +219,49 @@ pub fn set(app: &AppHandle, action: Action, accel: Option<&str>) -> Result<Optio
     let canon = canonical(&sc);
     let is_fkey = matches!(
         sc.key,
-        Code::F1 | Code::F2 | Code::F3 | Code::F4 | Code::F5 | Code::F6 | Code::F7 | Code::F8 | Code::F9 | Code::F10
-            | Code::F11 | Code::F12 | Code::F13 | Code::F14 | Code::F15 | Code::F16 | Code::F17 | Code::F18
-            | Code::F19 | Code::F20
+        Code::F1
+            | Code::F2
+            | Code::F3
+            | Code::F4
+            | Code::F5
+            | Code::F6
+            | Code::F7
+            | Code::F8
+            | Code::F9
+            | Code::F10
+            | Code::F11
+            | Code::F12
+            | Code::F13
+            | Code::F14
+            | Code::F15
+            | Code::F16
+            | Code::F17
+            | Code::F18
+            | Code::F19
+            | Code::F20
     );
-    if !is_fkey && !sc.mods.intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT) {
+    if !is_fkey
+        && !sc
+            .mods
+            .intersects(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::ALT)
+    {
         return Err("Include ⌘, ⌃ or ⌥ (or use a function key), so the shortcut doesn’t get in the way of typing.".into());
     }
     if RESERVED.iter().any(|r| parse(r).as_ref() == Some(&sc)) {
-        return Err(format!("{} is used by macOS. Choose another shortcut.", label(&canon)));
+        return Err(format!(
+            "{} is used by macOS. Choose another shortcut.",
+            label(&canon)
+        ));
     }
     {
         let st = lock(&STATE);
         for other in ACTIONS.into_iter().filter(|a| *a != action) {
             if st.accels[other.index()].as_deref().and_then(parse).as_ref() == Some(&sc) {
-                return Err(format!("{} is already used for “{}”.", label(&canon), other.name()));
+                return Err(format!(
+                    "{} is already used for “{}”.",
+                    label(&canon),
+                    other.name()
+                ));
             }
         }
     }
@@ -215,7 +270,10 @@ pub fn set(app: &AppHandle, action: Action, accel: Option<&str>) -> Result<Optio
     let ours = lock(&STATE).registered.contains(&sc);
     if !ours {
         if gs.register(sc).is_err() {
-            return Err(format!("{} is already used by another app. Choose another shortcut.", label(&canon)));
+            return Err(format!(
+                "{} is already used by another app. Choose another shortcut.",
+                label(&canon)
+            ));
         }
         let _ = gs.unregister(sc);
     }
@@ -227,7 +285,12 @@ pub fn set(app: &AppHandle, action: Action, accel: Option<&str>) -> Result<Optio
 /// The accelerator in a fixed form ("Ctrl+Alt+Shift+Cmd+Key").
 fn canonical(sc: &Shortcut) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for (m, n) in [(Modifiers::CONTROL, "Ctrl"), (Modifiers::ALT, "Alt"), (Modifiers::SHIFT, "Shift"), (Modifiers::SUPER, "Cmd")] {
+    for (m, n) in [
+        (Modifiers::CONTROL, "Ctrl"),
+        (Modifiers::ALT, "Alt"),
+        (Modifiers::SHIFT, "Shift"),
+        (Modifiers::SUPER, "Cmd"),
+    ] {
         if sc.mods.contains(m) {
             parts.push(n.into());
         }
@@ -238,9 +301,16 @@ fn canonical(sc: &Shortcut) -> String {
 
 /// Mac-style label, e.g. "⌘⇧9" ("" when off).
 pub fn label(accel: &str) -> String {
-    let Some(sc) = parse(accel) else { return String::new() };
+    let Some(sc) = parse(accel) else {
+        return String::new();
+    };
     let mut s = String::new();
-    for (m, n) in [(Modifiers::CONTROL, "⌃"), (Modifiers::ALT, "⌥"), (Modifiers::SHIFT, "⇧"), (Modifiers::SUPER, "⌘")] {
+    for (m, n) in [
+        (Modifiers::CONTROL, "⌃"),
+        (Modifiers::ALT, "⌥"),
+        (Modifiers::SHIFT, "⇧"),
+        (Modifiers::SUPER, "⌘"),
+    ] {
         if sc.mods.contains(m) {
             s.push_str(n);
         }
@@ -292,7 +362,10 @@ fn key_label(code: &str) -> String {
 
 /// Label of an action's current shortcut ("" when off).
 pub fn label_of(action: Action) -> String {
-    lock(&STATE).accels[action.index()].as_deref().map(label).unwrap_or_default()
+    lock(&STATE).accels[action.index()]
+        .as_deref()
+        .map(label)
+        .unwrap_or_default()
 }
 
 /// Every action with its shortcut, for the UI.
@@ -326,8 +399,14 @@ mod tests {
         assert_eq!(label("Alt+Cmd+ArrowUp"), "⌥⌘↑");
         assert_eq!(label("Cmd+BracketLeft"), "⌘[");
         assert_eq!(label("nonsense+Foo"), "");
-        assert_eq!(canonical(&parse("Shift+Cmd+KeyR").unwrap()), "Shift+Cmd+KeyR");
-        assert_eq!(canonical(&parse("Cmd+Ctrl+Alt+Shift+Digit1").unwrap()), "Ctrl+Alt+Shift+Cmd+Digit1");
+        assert_eq!(
+            canonical(&parse("Shift+Cmd+KeyR").unwrap()),
+            "Shift+Cmd+KeyR"
+        );
+        assert_eq!(
+            canonical(&parse("Cmd+Ctrl+Alt+Shift+Digit1").unwrap()),
+            "Ctrl+Alt+Shift+Cmd+Digit1"
+        );
         for a in ACTIONS {
             assert!(parse(a.default_accel()).is_some());
         }

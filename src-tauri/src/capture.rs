@@ -37,7 +37,11 @@ fn err_text(err: *mut NSError) -> String {
 }
 
 fn err_code(err: *mut NSError) -> isize {
-    if err.is_null() { 0 } else { unsafe { (*err).code() } }
+    if err.is_null() {
+        0
+    } else {
+        unsafe { (*err).code() }
+    }
 }
 
 /// ScreenCaptureKit error code: the microphone could not be started.
@@ -133,7 +137,9 @@ define_class!(
                 crate::sideaudio::Source::Mic
             } else {
                 if kind == SCStreamOutputType::Screen {
-                    crate::sideaudio::on_frame(stream as *const SCStream as usize, unsafe { buffer.presentation_time_stamp().seconds() });
+                    crate::sideaudio::on_frame(stream as *const SCStream as usize, unsafe {
+                        buffer.presentation_time_stamp().seconds()
+                    });
                 }
                 return;
             };
@@ -207,7 +213,10 @@ fn shareable_content_with(on_screen_only: bool) -> Result<Retained<SCShareableCo
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Ok(c)) => Ok(c.0),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err("Timed out while reading shareable content. Is Screen Recording permission granted?".into()),
+        Err(_) => Err(
+            "Timed out while reading shareable content. Is Screen Recording permission granted?"
+                .into(),
+        ),
     }
 }
 
@@ -299,7 +308,9 @@ pub fn list_sources() -> Result<Sources, String> {
             if f.size.width < 120.0 || f.size.height < 80.0 {
                 continue;
             }
-            let Some(app) = w.owningApplication() else { continue };
+            let Some(app) = w.owningApplication() else {
+                continue;
+            };
             if app.processID() == own_pid {
                 continue;
             }
@@ -332,7 +343,8 @@ pub fn list_sources() -> Result<Sources, String> {
 fn cgimage_to_jpeg_data_url(img: &CGImage) -> Option<String> {
     let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), img);
     let props = NSDictionary::new();
-    let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::JPEG, &props) }?;
+    let data =
+        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::JPEG, &props) }?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(data.to_vec());
     Some(format!("data:image/jpeg;base64,{b64}"))
 }
@@ -347,7 +359,8 @@ pub fn thumbnail(kind: &str, id: u32, max_width: f64) -> Result<String, String> 
                 .find(|w| w.windowID() == id)
                 .ok_or("Window not found")?;
             let f = win.frame();
-            let filter = SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &win);
+            let filter =
+                SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &win);
             (filter, f.size.width, f.size.height)
         } else {
             let d = content
@@ -499,7 +512,11 @@ fn addr(o: &SCRecordingOutput) -> usize {
 /// `output` isn't the one being paused.
 fn signal_segment_done(output: &SCRecordingOutput, ok: bool) -> bool {
     let mut guard = lock(&SEGMENT_DONE);
-    if guard.as_ref().map(|(a, _)| *a == addr(output)).unwrap_or(false) {
+    if guard
+        .as_ref()
+        .map(|(a, _)| *a == addr(output))
+        .unwrap_or(false)
+    {
         if let Some((_, tx)) = guard.take() {
             let _ = tx.send(ok);
         }
@@ -586,7 +603,11 @@ pub fn is_paused() -> bool {
 }
 
 pub fn current_path() -> Option<PathBuf> {
-    SESSION.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|s| s.0.path.clone())
+    SESSION
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(|s| s.0.path.clone())
 }
 
 fn secs(t: CMTime) -> f64 {
@@ -601,7 +622,11 @@ pub fn recorded_seconds() -> f64 {
     let guard = SESSION.lock().unwrap_or_else(|p| p.into_inner());
     match guard.as_ref() {
         Some(s) => {
-            let live = s.0.output.as_ref().map(|o| secs(unsafe { o.recordedDuration() })).unwrap_or(0.0);
+            let live =
+                s.0.output
+                    .as_ref()
+                    .map(|o| secs(unsafe { o.recordedDuration() }))
+                    .unwrap_or(0.0);
             s.0.done_secs + live
         }
         None => 0.0,
@@ -623,7 +648,10 @@ static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
 pub fn window_frame(window_id: u32) -> Option<(f64, f64, f64, f64)> {
     let content = shareable_content().ok()?;
     unsafe {
-        let w = content.windows().iter().find(|w| w.windowID() == window_id)?;
+        let w = content
+            .windows()
+            .iter()
+            .find(|w| w.windowID() == window_id)?;
         let f = w.frame();
         Some((f.origin.x, f.origin.y, f.size.width, f.size.height))
     }
@@ -679,7 +707,10 @@ pub fn follow_tick() -> Option<(f64, f64)> {
         let cy = wf.origin.y + wf.size.height / 2.0;
         let disp = displays.iter().find(|d| {
             let r = d.frame();
-            cx >= r.origin.x && cx < r.origin.x + r.size.width && cy >= r.origin.y && cy < r.origin.y + r.size.height
+            cx >= r.origin.x
+                && cx < r.origin.x + r.size.width
+                && cy >= r.origin.y
+                && cy < r.origin.y + r.size.height
         })?;
         let df = disp.frame();
         {
@@ -705,24 +736,37 @@ pub fn follow_tick() -> Option<(f64, f64)> {
                 s.0.filter = filter;
             }
         }
-        *lock(&FOLLOW) = Some(Follow { frame: wf, display_id: disp.displayID(), ..f });
+        *lock(&FOLLOW) = Some(Follow {
+            frame: wf,
+            display_id: disp.displayID(),
+            ..f
+        });
         if let Err(e) = rotate() {
             log::warn!("could not re-aim at the moved window: {e}");
         } else {
             log::info!("following the recorded window to its new position");
         }
-        Some((wf.origin.x - f.frame.origin.x, wf.origin.y - f.frame.origin.y))
+        Some((
+            wf.origin.x - f.frame.origin.x,
+            wf.origin.y - f.frame.origin.y,
+        ))
     }
 }
 
 /// Hidden sidecar with the rotation cuts of `path`'s chunks.
 pub fn cuts_path(path: &Path) -> PathBuf {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Cuecast");
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Cuecast");
     path.with_file_name(format!(".{stem}.cuts.json"))
 }
 
 fn segment_path(path: &Path, n: usize) -> PathBuf {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Cuecast");
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Cuecast");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
     path.with_file_name(format!(".{stem}.part{n}.{ext}"))
 }
@@ -738,12 +782,22 @@ unsafe fn add_segment_to(s: &mut Session, stream: &SCStream) -> Result<(), Strin
     let seg = segment_path(&s.path, s.segments.len() + 1);
     let _ = std::fs::remove_file(&seg);
     let rec_config = SCRecordingOutputConfiguration::new();
-    rec_config.setOutputURL(&NSURL::fileURLWithPath(&NSString::from_str(&seg.to_string_lossy())));
-    let codec = if s.codec == "hevc" { AVVideoCodecTypeHEVC } else { AVVideoCodecTypeH264 };
+    rec_config.setOutputURL(&NSURL::fileURLWithPath(&NSString::from_str(
+        &seg.to_string_lossy(),
+    )));
+    let codec = if s.codec == "hevc" {
+        AVVideoCodecTypeHEVC
+    } else {
+        AVVideoCodecTypeH264
+    };
     if let Some(codec) = codec {
         rec_config.setVideoCodecType(codec);
     }
-    let ftype = if s.format == "mov" { AVFileTypeQuickTimeMovie } else { AVFileTypeMPEG4 };
+    let ftype = if s.format == "mov" {
+        AVFileTypeQuickTimeMovie
+    } else {
+        AVFileTypeMPEG4
+    };
     if let Some(ftype) = ftype {
         rec_config.setOutputFileType(ftype);
     }
@@ -755,7 +809,12 @@ unsafe fn add_segment_to(s: &mut Session, stream: &SCStream) -> Result<(), Strin
     stream
         .addRecordingOutput_error(&output)
         .map_err(|e| e.localizedDescription().to_string())?;
-    crate::sideaudio::begin(s.segments.len(), stream as *const SCStream as usize, addr(&output), &seg);
+    crate::sideaudio::begin(
+        s.segments.len(),
+        stream as *const SCStream as usize,
+        addr(&output),
+        &seg,
+    );
     s.output = Some(output);
     s.segments.push(seg);
     s.cuts.push(None);
@@ -766,7 +825,11 @@ unsafe fn add_segment_to(s: &mut Session, stream: &SCStream) -> Result<(), Strin
 pub fn live_segment_seconds() -> f64 {
     lock(&SESSION)
         .as_ref()
-        .and_then(|s| s.0.output.as_ref().map(|o| secs(unsafe { o.recordedDuration() })))
+        .and_then(|s| {
+            s.0.output
+                .as_ref()
+                .map(|o| secs(unsafe { o.recordedDuration() }))
+        })
         .unwrap_or(0.0)
 }
 
@@ -775,7 +838,11 @@ static ROTATION_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 static OUTPUT_STARTS: Mutex<Vec<(usize, std::time::Instant)>> = Mutex::new(Vec::new());
 
 fn started_at(o: &SCRecordingOutput) -> Option<std::time::Instant> {
-    lock(&OUTPUT_STARTS).iter().rev().find(|(a, _)| *a == addr(o)).map(|(_, t)| *t)
+    lock(&OUTPUT_STARTS)
+        .iter()
+        .rev()
+        .find(|(a, _)| *a == addr(o))
+        .map(|(_, t)| *t)
 }
 
 /// (system audio, microphone) actually being captured in this session.
@@ -788,24 +855,36 @@ pub fn audio_sources() -> (bool, bool) {
 
 /// Peak sample level (0…1) of an audio buffer (float or 16-bit PCM).
 pub(crate) unsafe fn peak_level(buf: &CMSampleBuffer) -> f32 {
-    let Some(fmt) = buf.format_description() else { return 0.0 };
+    let Some(fmt) = buf.format_description() else {
+        return 0.0;
+    };
     let asbd = objc2_core_media::CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
     if asbd.is_null() {
         return 0.0;
     }
     let (flags, bits) = ((*asbd).mFormatFlags, (*asbd).mBitsPerChannel);
-    let Some(block) = buf.data_buffer() else { return 0.0 };
+    let Some(block) = buf.data_buffer() else {
+        return 0.0;
+    };
     let len = block.data_length().min(1 << 16);
     let mut bytes = vec![0u8; len];
-    let Some(ptr) = std::ptr::NonNull::new(bytes.as_mut_ptr().cast()) else { return 0.0 };
+    let Some(ptr) = std::ptr::NonNull::new(bytes.as_mut_ptr().cast()) else {
+        return 0.0;
+    };
     if block.copy_data_bytes(0, len, ptr) != 0 {
         return 0.0;
     }
     let is_float = flags & 1 != 0; // kAudioFormatFlagIsFloat
     if is_float && bits == 32 {
-        bytes.chunks_exact(4).map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]).abs()).fold(0.0, f32::max)
+        bytes
+            .chunks_exact(4)
+            .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]).abs())
+            .fold(0.0, f32::max)
     } else if bits == 16 {
-        bytes.chunks_exact(2).map(|c| (i16::from_ne_bytes([c[0], c[1]]) as f32 / 32768.0).abs()).fold(0.0, f32::max)
+        bytes
+            .chunks_exact(2)
+            .map(|c| (i16::from_ne_bytes([c[0], c[1]]) as f32 / 32768.0).abs())
+            .fold(0.0, f32::max)
     } else {
         0.0
     }
@@ -865,7 +944,14 @@ unsafe fn start_stream(stream: &SCStream) -> Result<(), (isize, String)> {
     let (tx, rx) = mpsc::channel::<(isize, String)>();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |err: *mut NSError| {
-        let res = (err_code(err), if err.is_null() { String::new() } else { err_text(err) });
+        let res = (
+            err_code(err),
+            if err.is_null() {
+                String::new()
+            } else {
+                err_text(err)
+            },
+        );
         if let Some(tx) = lock(&tx).take() {
             let _ = tx.send(res);
         }
@@ -874,7 +960,10 @@ unsafe fn start_stream(stream: &SCStream) -> Result<(), (isize, String)> {
     match rx.recv_timeout(Duration::from_secs(15)) {
         Ok((0, _)) => Ok(()),
         Ok(e) => Err(e),
-        Err(_) => Err((0, "Starting the recording took too long. Please try again.".to_string())),
+        Err(_) => Err((
+            0,
+            "Starting the recording took too long. Please try again.".to_string(),
+        )),
     }
 }
 
@@ -894,7 +983,13 @@ pub fn rotate() -> Result<(), String> {
         let guard = lock(&SESSION);
         let s = &guard.as_ref().ok_or("Not recording")?.0;
         let old = s.output.clone().ok_or("Paused")?;
-        (s.filter.clone(), s.config.clone(), s.delegate.clone(), s.stream.clone(), old)
+        (
+            s.filter.clone(),
+            s.config.clone(),
+            s.delegate.clone(),
+            s.stream.clone(),
+            old,
+        )
     };
     unsafe {
         let new_stream = new_stream(&filter, &config, &delegate)?;
@@ -904,8 +999,8 @@ pub fn rotate() -> Result<(), String> {
             let s = &mut guard.as_mut().ok_or("Not recording")?.0;
             add_segment_to(s, &new_stream)?;
             // The old chunk stays "current" (for the timer) until the switch below.
-            let new = s.output.replace(old.clone()).ok_or("no output")?;
-            new
+
+            s.output.replace(old.clone()).ok_or("no output")?
         };
 
         if let Err((_, e)) = start_stream(&new_stream) {
@@ -949,7 +1044,10 @@ pub fn rotate() -> Result<(), String> {
             }
             s.done_secs += cut;
             // Remember the cuts on disk too, so crash recovery can join seamlessly.
-            let _ = std::fs::write(cuts_path(&s.path), serde_json::to_string(&s.cuts).unwrap_or_default());
+            let _ = std::fs::write(
+                cuts_path(&s.path),
+                serde_json::to_string(&s.cuts).unwrap_or_default(),
+            );
             s.stream = new_stream;
             s.output = Some(new.clone());
         }
@@ -1043,7 +1141,11 @@ fn abandon_stream(stream: Retained<SCStream>) {
 /// Starts recording. `camera_window_id` is the CGWindowID of our floating camera
 /// bubble (the only window of ours allowed to appear in the video).
 /// Returns a warning when the recording started with reduced features.
-pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) -> Result<Option<String>, String> {
+pub fn start(
+    req: &RecordRequest,
+    path: &Path,
+    camera_window_id: Option<u32>,
+) -> Result<Option<String>, String> {
     if is_recording() {
         return Err("A recording is already in progress".into());
     }
@@ -1068,7 +1170,9 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
                     .and_then(|all| all.applications().iter().find(|a| a.processID() == own_pid))
             });
         if own_app.is_none() {
-            log::warn!("own application not found in shareable content; overlays rely on sharing type");
+            log::warn!(
+                "own application not found in shareable content; overlays rely on sharing type"
+            );
         }
         let camera = camera_window_id.and_then(|cid| windows.iter().find(|w| w.windowID() == cid));
 
@@ -1091,13 +1195,13 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
             match &own_app {
                 Some(app) => {
                     let excepted: Retained<NSArray<SCWindow>> = match &camera {
-                        Some(c) => NSArray::from_retained_slice(&[c.clone()]),
+                        Some(c) => NSArray::from_retained_slice(std::slice::from_ref(c)),
                         None => NSArray::new(),
                     };
                     SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
                         SCContentFilter::alloc(),
                         d,
-                        &NSArray::from_retained_slice(&[app.clone()]),
+                        &NSArray::from_retained_slice(std::slice::from_ref(app)),
                         &excepted,
                     )
                 }
@@ -1124,7 +1228,10 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
                 let wf = win.frame();
                 if let Some(cam) = &camera {
                     // Composite the target window + camera bubble, cropped to the window.
-                    let center = CGPoint::new(wf.origin.x + wf.size.width / 2.0, wf.origin.y + wf.size.height / 2.0);
+                    let center = CGPoint::new(
+                        wf.origin.x + wf.size.width / 2.0,
+                        wf.origin.y + wf.size.height / 2.0,
+                    );
                     let disp = displays
                         .iter()
                         .find(|d| {
@@ -1154,7 +1261,10 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
                         display_id: disp.displayID(),
                     });
                 } else {
-                    filter = SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &win);
+                    filter = SCContentFilter::initWithDesktopIndependentWindow(
+                        SCContentFilter::alloc(),
+                        &win,
+                    );
                 }
                 out_w = wf.size.width;
                 out_h = wf.size.height;
@@ -1185,7 +1295,9 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
         config.setWidth(frame_w);
         config.setHeight(frame_h);
         // The H.264 hardware encoder is limited to 4096×2304; use HEVC beyond that.
-        let codec = if req.codec == "h264" && (frame_w.max(frame_h) > 4096 || frame_w.min(frame_h) > 2304) {
+        let codec = if req.codec == "h264"
+            && (frame_w.max(frame_h) > 4096 || frame_w.min(frame_h) > 2304)
+        {
             "hevc".to_string()
         } else {
             req.codec.clone()
@@ -1231,7 +1343,9 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
         #[cfg(debug_assertions)]
         if std::env::var("CUECAST_DEBUG_SCK_MIC_FAILS").is_ok() && wants_mic {
             config.setCaptureMicrophone(false);
-            if !crate::ownmic::is_running() && crate::ownmic::start(&req.mic_id.clone().unwrap_or_default()).is_err() {
+            if !crate::ownmic::is_running()
+                && crate::ownmic::start(&req.mic_id.clone().unwrap_or_default()).is_err()
+            {
                 crate::sideaudio::mic_dropped();
             }
         }
@@ -1258,7 +1372,9 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
             add_segment(&mut session)?;
             let stream = session.stream.clone();
             let failure = start_stream(&stream).err();
-            let Some((code, msg)) = failure else { break session };
+            let Some((code, msg)) = failure else {
+                break session;
+            };
 
             // Never leave a half-started capture or an orphaned file behind.
             abandon_stream(stream);
@@ -1309,7 +1425,11 @@ pub fn stop() -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |err: *mut NSError| {
-        let res = if err.is_null() { None } else { Some(err_text(err)) };
+        let res = if err.is_null() {
+            None
+        } else {
+            Some(err_text(err))
+        };
         if let Some(tx) = tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = tx.send(res);
         }
@@ -1331,7 +1451,9 @@ pub fn stop() -> Result<(), String> {
 pub fn take_session_if(generation: u64) -> Option<(PathBuf, Vec<PathBuf>, Vec<Option<f64>>)> {
     let mut guard = SESSION.lock().unwrap_or_else(|p| p.into_inner());
     if guard.is_some() && GENERATION.load(Ordering::SeqCst) == generation {
-        guard.take().map(|s| (s.0.path.clone(), s.0.segments.clone(), s.0.cuts.clone()))
+        guard
+            .take()
+            .map(|s| (s.0.path.clone(), s.0.segments.clone(), s.0.cuts.clone()))
     } else {
         None
     }

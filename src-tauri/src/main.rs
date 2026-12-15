@@ -2,14 +2,14 @@
 // that never shows up in your recording.
 
 mod capture;
+mod courses;
 mod desktop;
 mod media;
-mod project;
-mod courses;
+mod native;
 mod ownmic;
+mod project;
 mod shortcuts;
 mod sideaudio;
-mod native;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_global_shortcut::ShortcutState;
 
@@ -174,7 +174,9 @@ fn check_output_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// Debug test runs use their own folder and never touch the real one.
 fn selftest_dir() -> Option<PathBuf> {
     if cfg!(debug_assertions) {
-        std::env::var("CUECAST_SELFTEST_DIR").ok().map(PathBuf::from)
+        std::env::var("CUECAST_SELFTEST_DIR")
+            .ok()
+            .map(PathBuf::from)
     } else {
         None
     }
@@ -199,7 +201,11 @@ fn output_dir(app: &AppHandle) -> PathBuf {
 
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, AppState>) -> Value {
-    state.settings.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    state
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
 }
 
 #[tauri::command]
@@ -216,7 +222,10 @@ fn set_settings(app: AppHandle, state: tauri::State<'_, AppState>, patch: Value)
             let _ = std::fs::rename(&tmp, &state.settings_path);
         }
     }
-    let _ = app.emit("settings-changed", json!({ "settings": full, "patch": patch }));
+    let _ = app.emit(
+        "settings-changed",
+        json!({ "settings": full, "patch": patch }),
+    );
     full
 }
 
@@ -232,11 +241,20 @@ fn get_shortcuts() -> Value {
 /// Changes an action's shortcut: `accel` like "Cmd+Shift+Digit9", "" to turn it
 /// off, or None to restore the default.
 #[tauri::command]
-fn set_shortcut(app: AppHandle, state: tauri::State<'_, AppState>, action: String, accel: Option<String>) -> Result<Value, String> {
+fn set_shortcut(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    action: String,
+    accel: Option<String>,
+) -> Result<Value, String> {
     let a = shortcuts::Action::from_key(&action).ok_or("unknown action")?;
     let wanted = accel.unwrap_or_else(|| a.default_accel().to_string());
     let saved = shortcuts::set(&app, a, Some(wanted.as_str()).filter(|s| !s.is_empty()))?;
-    set_settings(app.clone(), state, json!({ "shortcuts": { action: saved.unwrap_or_default() } }));
+    set_settings(
+        app.clone(),
+        state,
+        json!({ "shortcuts": { action: saved.unwrap_or_default() } }),
+    );
     refresh_shortcut_labels(&app);
     Ok(shortcuts::describe())
 }
@@ -250,11 +268,25 @@ fn suspend_shortcuts(app: AppHandle, on: bool) {
 fn refresh_shortcut_labels(app: &AppHandle) {
     let recording = capture::is_recording();
     if let Some(item) = tray_item(&TRAY_RECORD_ITEM) {
-        let _ = item.set_text(with_shortcut(if recording { "Stop Recording" } else { "Start Recording" }, shortcuts::Action::Record));
+        let _ = item.set_text(with_shortcut(
+            if recording {
+                "Stop Recording"
+            } else {
+                "Start Recording"
+            },
+            shortcuts::Action::Record,
+        ));
     }
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
         let paused = capture::is_paused();
-        let _ = item.set_text(with_shortcut(if paused { "Resume Recording" } else { "Pause Recording" }, shortcuts::Action::Pause));
+        let _ = item.set_text(with_shortcut(
+            if paused {
+                "Resume Recording"
+            } else {
+                "Pause Recording"
+            },
+            shortcuts::Action::Pause,
+        ));
     }
     let _ = app.emit("shortcuts-changed", shortcuts::describe());
 }
@@ -272,16 +304,21 @@ async fn list_sources() -> Result<capture::Sources, String> {
 
 #[tauri::command]
 async fn thumbnail(kind: String, id: u32, max_width: Option<f64>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || capture::thumbnail(&kind, id, max_width.unwrap_or(320.0)))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        capture::thumbnail(&kind, id, max_width.unwrap_or(320.0))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn list_devices() -> media::Devices {
     tauri::async_runtime::spawn_blocking(media::list_devices)
         .await
-        .unwrap_or(media::Devices { microphones: vec![], cameras: vec![] })
+        .unwrap_or(media::Devices {
+            microphones: vec![],
+            cameras: vec![],
+        })
 }
 
 #[tauri::command]
@@ -304,7 +341,9 @@ fn open_privacy_settings(kind: String) {
         _ => "Privacy_ScreenCapture",
     };
     let _ = std::process::Command::new("open")
-        .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
+        .arg(format!(
+            "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+        ))
         .status();
 }
 
@@ -313,8 +352,14 @@ fn open_privacy_settings(kind: String) {
 // ---------------------------------------------------------------------------
 
 fn camera_dims(app: &AppHandle) -> (f64, f64) {
-    let size = setting(app, "camera_size").as_f64().unwrap_or(220.0).clamp(120.0, 480.0);
-    let shape = setting(app, "camera_shape").as_str().unwrap_or("circle").to_string();
+    let size = setting(app, "camera_size")
+        .as_f64()
+        .unwrap_or(220.0)
+        .clamp(120.0, 480.0);
+    let shape = setting(app, "camera_shape")
+        .as_str()
+        .unwrap_or("circle")
+        .to_string();
     match shape.as_str() {
         "wide" => (size * 16.0 / 9.0, size),
         _ => (size, size),
@@ -349,7 +394,11 @@ fn open_camera(app: AppHandle) -> Result<(), String> {
     make_overlay(
         &app,
         "camera",
-        OverlayOptions { exclude_from_capture: false, level: LEVEL_STATUS, click_through: false },
+        OverlayOptions {
+            exclude_from_capture: false,
+            level: LEVEL_STATUS,
+            click_through: false,
+        },
     );
     Ok(())
 }
@@ -409,7 +458,11 @@ fn open_prompter(app: AppHandle) -> Result<(), String> {
     make_overlay(
         &app,
         "prompter",
-        OverlayOptions { exclude_from_capture: true, level: LEVEL_STATUS, click_through: false },
+        OverlayOptions {
+            exclude_from_capture: true,
+            level: LEVEL_STATUS,
+            click_through: false,
+        },
     );
     let _ = app.emit("prompter-visibility", true);
     Ok(())
@@ -457,24 +510,32 @@ fn select_area(app: AppHandle, display_id: Option<u32>) -> Result<(), String> {
     }
     let (dx, dy, dw, dh) = native::display_bounds(display_id);
     let id = display_id.unwrap_or_else(|| objc2_core_graphics::CGMainDisplayID());
-    WebviewWindowBuilder::new(&app, "area", WebviewUrl::App(format!("area.html?display={id}").into()))
-        .title("Select Area")
-        .inner_size(dw, dh)
-        .position(dx, dy)
-        .transparent(true)
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(true)
-        .accept_first_mouse(true)
-        .build()
-        .map_err(|e| e.to_string())?;
+    WebviewWindowBuilder::new(
+        &app,
+        "area",
+        WebviewUrl::App(format!("area.html?display={id}").into()),
+    )
+    .title("Select Area")
+    .inner_size(dw, dh)
+    .position(dx, dy)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(true)
+    .accept_first_mouse(true)
+    .build()
+    .map_err(|e| e.to_string())?;
     make_overlay(
         &app,
         "area",
-        OverlayOptions { exclude_from_capture: true, level: LEVEL_SCREENSAVER, click_through: false },
+        OverlayOptions {
+            exclude_from_capture: true,
+            level: LEVEL_SCREENSAVER,
+            click_through: false,
+        },
     );
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
@@ -539,7 +600,11 @@ fn show_hud(app: &AppHandle, display_id: Option<u32>) {
         make_overlay(
             app,
             "hud",
-            OverlayOptions { exclude_from_capture: true, level: LEVEL_STATUS + 1, click_through: false },
+            OverlayOptions {
+                exclude_from_capture: true,
+                level: LEVEL_STATUS + 1,
+                click_through: false,
+            },
         );
     }
 }
@@ -566,7 +631,11 @@ fn show_area_frame(app: &AppHandle, display_id: Option<u32>, area: &capture::Are
         make_overlay(
             app,
             "frame",
-            OverlayOptions { exclude_from_capture: true, level: LEVEL_FLOATING, click_through: true },
+            OverlayOptions {
+                exclude_from_capture: true,
+                level: LEVEL_FLOATING,
+                click_through: true,
+            },
         );
     }
 }
@@ -581,25 +650,33 @@ fn run_countdown(app: &AppHandle, seconds: u32, display_id: Option<u32>) -> bool
     }
     let (dx, dy, dw, dh) = native::display_bounds(display_id);
     let size = 260.0;
-    if WebviewWindowBuilder::new(app, "countdown", WebviewUrl::App(format!("countdown.html?n={seconds}").into()))
-        .title("Countdown")
-        .inner_size(size, size)
-        .position(dx + (dw - size) / 2.0, dy + (dh - size) / 2.0)
-        .transparent(true)
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .visible_on_all_workspaces(true)
-        .focused(false)
-        .build()
-        .is_ok()
+    if WebviewWindowBuilder::new(
+        app,
+        "countdown",
+        WebviewUrl::App(format!("countdown.html?n={seconds}").into()),
+    )
+    .title("Countdown")
+    .inner_size(size, size)
+    .position(dx + (dw - size) / 2.0, dy + (dh - size) / 2.0)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible_on_all_workspaces(true)
+    .focused(false)
+    .build()
+    .is_ok()
     {
         make_overlay(
             app,
             "countdown",
-            OverlayOptions { exclude_from_capture: true, level: LEVEL_SCREENSAVER, click_through: true },
+            OverlayOptions {
+                exclude_from_capture: true,
+                level: LEVEL_SCREENSAVER,
+                click_through: true,
+            },
         );
     }
     let end = std::time::Instant::now() + Duration::from_millis(seconds as u64 * 1000 + 150);
@@ -622,22 +699,28 @@ fn dir_has_video(dir: &Path) -> bool {
         .map(|rd| {
             rd.flatten().any(|e| {
                 let n = e.file_name().to_string_lossy().to_string();
-                (!n.starts_with('.') || n.contains(".part")) && (n.ends_with(".mp4") || n.ends_with(".mov"))
+                (!n.starts_with('.') || n.contains(".part"))
+                    && (n.ends_with(".mp4") || n.ends_with(".mov"))
             })
         })
         .unwrap_or(false)
 }
 
-
 /// Menu item text with the action's current shortcut.
 fn with_shortcut(text: &str, action: shortcuts::Action) -> String {
     let l = shortcuts::label_of(action);
-    if l.is_empty() { text.to_string() } else { format!("{text}   {l}") }
+    if l.is_empty() {
+        text.to_string()
+    } else {
+        format!("{text}   {l}")
+    }
 }
 
 /// A copy of a tray menu item. Changing its text waits for the main thread, so
 /// the lock must be released first.
-fn tray_item(slot: &Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>>) -> Option<MenuItem<tauri::Wry>> {
+fn tray_item(
+    slot: &Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>>,
+) -> Option<MenuItem<tauri::Wry>> {
     capture::lock(slot).as_ref().map(|i| i.0.clone())
 }
 
@@ -649,10 +732,21 @@ fn set_tray_recording(app: &AppHandle, recording: bool) {
         if !recording {
             let _ = tray.set_title(None::<&str>);
         }
-        let _ = tray.set_tooltip(Some(if recording { "Cuecast — recording" } else { "Cuecast" }));
+        let _ = tray.set_tooltip(Some(if recording {
+            "Cuecast — recording"
+        } else {
+            "Cuecast"
+        }));
     }
     if let Some(item) = tray_item(&TRAY_RECORD_ITEM) {
-        let _ = item.set_text(with_shortcut(if recording { "Stop Recording" } else { "Start Recording" }, shortcuts::Action::Record));
+        let _ = item.set_text(with_shortcut(
+            if recording {
+                "Stop Recording"
+            } else {
+                "Start Recording"
+            },
+            shortcuts::Action::Record,
+        ));
     }
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
         let _ = item.set_enabled(recording);
@@ -665,7 +759,14 @@ static TRAY_PAUSE_ITEM: Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>> = 
 
 fn set_tray_paused(_app: &AppHandle, paused: bool) {
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
-        let _ = item.set_text(with_shortcut(if paused { "Resume Recording" } else { "Pause Recording" }, shortcuts::Action::Pause));
+        let _ = item.set_text(with_shortcut(
+            if paused {
+                "Resume Recording"
+            } else {
+                "Pause Recording"
+            },
+            shortcuts::Action::Pause,
+        ));
     }
 }
 
@@ -676,15 +777,20 @@ const CANCELLED: &str = "\u{0}cancelled";
 fn start_flow(app: AppHandle, args: StartArgs) -> Result<String, String> {
     let st = app.state::<AppState>();
     if FINALIZING.load(Ordering::SeqCst) {
-        return Err("Cuecast is still saving the previous recording. Try again in a moment.".into());
+        return Err(
+            "Cuecast is still saving the previous recording. Try again in a moment.".into(),
+        );
     }
     if capture::is_recording() || st.busy.swap(true, Ordering::SeqCst) {
         return Err("Cuecast is already recording".into());
     }
     CANCEL_COUNTDOWN.store(false, Ordering::SeqCst);
     // A panic must never leave the app "busy" with its window hidden.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start_inner(&app, &args)))
-        .unwrap_or_else(|_| Err("Something went wrong while starting the recording. Please try again.".into()));
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start_inner(&app, &args)))
+            .unwrap_or_else(|_| {
+                Err("Something went wrong while starting the recording. Please try again.".into())
+            });
     st.busy.store(false, Ordering::SeqCst);
     if let Err(e) = &result {
         desktop::restore_icons();
@@ -693,7 +799,10 @@ fn start_flow(app: AppHandle, args: StartArgs) -> Result<String, String> {
             show_main(&app);
         }
         if e == CANCELLED {
-            let _ = app.emit("recording-state", json!({ "state": "idle", "cancelled": true }));
+            let _ = app.emit(
+                "recording-state",
+                json!({ "state": "idle", "cancelled": true }),
+            );
         } else {
             log::error!("start failed: {e}");
             let _ = app.emit("recording-state", json!({ "state": "idle", "error": e }));
@@ -716,7 +825,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         st.discard.store(false, Ordering::SeqCst);
         st.restart.store(false, Ordering::SeqCst);
 
-        let display_id = recording_display(&args);
+        let display_id = recording_display(args);
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.hide();
         }
@@ -738,7 +847,11 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         if args.camera && args.req.mode == "window" {
             place_camera_in_window(&app, args.req.window_id);
         }
-        let camera_id = if args.camera { native::window_number(&app, "camera") } else { None };
+        let camera_id = if args.camera {
+            native::window_number(&app, "camera")
+        } else {
+            None
+        };
         // Every recording is a project (a .cuecast package) holding its video.
         let path = project::create(&output_dir(&app), &args.req.format)?;
         let req = args.req.clone();
@@ -756,7 +869,13 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
                 return Err(e);
             }
         }
-        log::info!("recording started: mode={} res={} fps={} codec={}", req.mode, req.resolution, req.fps, req.codec);
+        log::info!(
+            "recording started: mode={} res={} fps={} codec={}",
+            req.mode,
+            req.resolution,
+            req.fps,
+            req.codec
+        );
 
         show_hud(&app, display_id);
         if req.mode == "area" {
@@ -783,7 +902,10 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
 
 fn rotate_every() -> f64 {
     #[cfg(debug_assertions)]
-    if let Some(v) = std::env::var("CUECAST_ROTATE_SECS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(v) = std::env::var("CUECAST_ROTATE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         return v;
     }
     300.0
@@ -792,8 +914,12 @@ fn rotate_every() -> f64 {
 /// Puts the camera bubble in the bottom-left corner of the recorded window,
 /// so it is inside the video.
 fn place_camera_in_window(app: &AppHandle, window_id: Option<u32>) {
-    let (Some(id), Some(cam)) = (window_id, app.get_webview_window("camera")) else { return };
-    let Some((x, y, _w, h)) = capture::window_frame(id) else { return };
+    let (Some(id), Some(cam)) = (window_id, app.get_webview_window("camera")) else {
+        return;
+    };
+    let Some((x, y, _w, h)) = capture::window_frame(id) else {
+        return;
+    };
     let (_cw, ch) = camera_dims(app);
     let _ = cam.set_position(tauri::LogicalPosition::new(x + 24.0, y + h - ch - 24.0));
     std::thread::sleep(Duration::from_millis(150));
@@ -825,10 +951,14 @@ fn spawn_level_meter(app: AppHandle, generation: u64) {
         while capture::is_recording() && capture::generation() == generation {
             std::thread::sleep(Duration::from_millis(60));
             let (system, mic) = sideaudio::take_levels();
-            let _ = app.emit_to("hud", "audio-levels", json!({
-                "system": system, "mic": mic, "paused": capture::is_paused(),
-                "has_system": has_system, "has_mic": has_mic || ownmic::is_running(),
-            }));
+            let _ = app.emit_to(
+                "hud",
+                "audio-levels",
+                json!({
+                    "system": system, "mic": mic, "paused": capture::is_paused(),
+                    "has_system": has_system, "has_mic": has_mic || ownmic::is_running(),
+                }),
+            );
         }
     });
 }
@@ -842,13 +972,16 @@ fn spawn_ticker(app: AppHandle, generation: u64, path: PathBuf) {
             n += 1;
             // Start a new file every few minutes (seamlessly) so a crash or power
             // loss can only cost the last chunk.
-            if n % 4 == 0 && !capture::is_stopping() && capture::live_segment_seconds() > rotate_every() {
+            if n.is_multiple_of(4)
+                && !capture::is_stopping()
+                && capture::live_segment_seconds() > rotate_every()
+            {
                 match capture::rotate() {
                     Ok(()) => log::info!("continued recording in a new chunk"),
                     Err(e) => log::warn!("{e}"),
                 }
             }
-            if n % 10 == 0 && !capture::is_stopping() {
+            if n.is_multiple_of(10) && !capture::is_stopping() {
                 let dir = path.parent().unwrap_or(Path::new("/"));
                 if free_bytes(dir).map(|f| f < MIN_FREE_BYTES).unwrap_or(false) {
                     log::error!("disk almost full; stopping recording");
@@ -916,7 +1049,9 @@ async fn stop_recording(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn discard_recording(app: AppHandle) -> Result<(), String> {
-    app.state::<AppState>().discard.store(true, Ordering::SeqCst);
+    app.state::<AppState>()
+        .discard
+        .store(true, Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || stop_flow(&app))
         .await
         .map_err(|e| e.to_string())?
@@ -936,7 +1071,10 @@ fn pause_flow(app: &AppHandle) -> Result<(), String> {
     capture::pause()?;
     let _ = app.emit("prompter-control", "pause");
     set_tray_paused(app, true);
-    let _ = app.emit("recording-state", json!({ "state": "paused", "seconds": capture::recorded_seconds() }));
+    let _ = app.emit(
+        "recording-state",
+        json!({ "state": "paused", "seconds": capture::recorded_seconds() }),
+    );
     Ok(())
 }
 
@@ -954,7 +1092,10 @@ fn resume_flow(app: &AppHandle) -> Result<(), String> {
     if auto && prompter_visible(app) {
         let _ = app.emit("prompter-control", "play");
     }
-    let _ = app.emit("recording-state", json!({ "state": "recording", "seconds": capture::recorded_seconds() }));
+    let _ = app.emit(
+        "recording-state",
+        json!({ "state": "recording", "seconds": capture::recorded_seconds() }),
+    );
     Ok(())
 }
 
@@ -993,7 +1134,11 @@ async fn toggle_pause(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn recording_status(app: AppHandle) -> Value {
     let state = if capture::is_recording() {
-        if capture::is_paused() { "paused" } else { "recording" }
+        if capture::is_paused() {
+            "paused"
+        } else {
+            "recording"
+        }
     } else if FINALIZING.load(Ordering::SeqCst) {
         "processing"
     } else if app.state::<AppState>().busy.load(Ordering::SeqCst) {
@@ -1020,10 +1165,20 @@ fn finish_recording(app: &AppHandle, generation: u64) {
 
 /// Joins segments, mixes audio and reports back. Runs once per session.
 /// Mixes a segment's separately recorded audio into its movie.
-fn mix_side(seg: &Path, side: &sideaudio::Side, pl: &mut Vec<media::Placed>, sys_gain: f64, mic_gain: f64) -> Result<(), String> {
+fn mix_side(
+    seg: &Path,
+    side: &sideaudio::Side,
+    pl: &mut Vec<media::Placed>,
+    sys_gain: f64,
+    mic_gain: f64,
+) -> Result<(), String> {
     if side.mic_own && !pl.iter().any(|p| p.kind == sideaudio::Source::System) {
         // No separate system audio: the movie's own audio is exactly that.
-        pl.push(media::Placed { kind: sideaudio::Source::System, path: seg.to_path_buf(), offset: 0.0 });
+        pl.push(media::Placed {
+            kind: sideaudio::Source::System,
+            path: seg.to_path_buf(),
+            offset: 0.0,
+        });
     }
     #[cfg(debug_assertions)]
     if std::env::var("CUECAST_DEBUG_FAIL_MIX").is_ok() {
@@ -1040,7 +1195,10 @@ fn mix_side(seg: &Path, side: &sideaudio::Side, pl: &mut Vec<media::Placed>, sys
     r
 }
 
-fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathBuf>, Vec<Option<f64>>)) {
+fn finalize_session(
+    app: &AppHandle,
+    (path, segments, cuts): (PathBuf, Vec<PathBuf>, Vec<Option<f64>>),
+) {
     FINALIZING.store(true, Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1067,15 +1225,32 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
         if !discard {
             let _ = app.emit("recording-state", json!({ "state": "processing" }));
             for (i, seg) in segments.iter().enumerate() {
-                let Some(Some(side)) = sides.get(i) else { continue };
+                let Some(Some(side)) = sides.get(i) else {
+                    continue;
+                };
                 if media::playable_seconds(seg) <= 0.0 {
                     continue;
                 }
                 #[cfg(debug_assertions)]
                 if let Ok(dir) = std::env::var("CUECAST_SELFTEST_KEEP_ORIGINAL") {
-                    let _ = std::fs::copy(seg, std::path::Path::new(&dir).join(format!("orig{}.mp4", i + 1)));
+                    let _ = std::fs::copy(
+                        seg,
+                        std::path::Path::new(&dir).join(format!("orig{}.mp4", i + 1)),
+                    );
                     for f in side.files() {
-                        let _ = std::fs::copy(&f, std::path::Path::new(&dir).join(format!("side{}-{}", i + 1, f.file_name().and_then(|n| n.to_str()).unwrap_or("x").rsplit('.').nth(1).unwrap_or("x"))));
+                        let _ = std::fs::copy(
+                            &f,
+                            std::path::Path::new(&dir).join(format!(
+                                "side{}-{}",
+                                i + 1,
+                                f.file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("x")
+                                    .rsplit('.')
+                                    .nth(1)
+                                    .unwrap_or("x")
+                            )),
+                        );
                     }
                 }
                 let mut pl = match media::align_side(seg, side) {
@@ -1089,7 +1264,13 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                 // recorder), it must be mixed in, whatever the volumes.
                 if custom || side.mic_own {
                     match mix_side(seg, side, &mut pl, sys_gain, mic_gain) {
-                        Ok(()) => log::info!("mixed audio of part {} (system {:.0}%, mic {:.0}%{})", i + 1, sys_gain * 100.0, mic_gain * 100.0, if side.mic_own { ", own mic" } else { "" }),
+                        Ok(()) => log::info!(
+                            "mixed audio of part {} (system {:.0}%, mic {:.0}%{})",
+                            i + 1,
+                            sys_gain * 100.0,
+                            mic_gain * 100.0,
+                            if side.mic_own { ", own mic" } else { "" }
+                        ),
                         Err(e) => {
                             log::error!("audio mix: {e}");
                             mic_missing |= side.mic_own;
@@ -1113,15 +1294,30 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                 let _ = std::fs::remove_dir_all(dir);
             }
         } else {
-            let total: u64 = segments.iter().filter_map(|s| std::fs::metadata(s).ok()).map(|m| m.len()).sum();
-            let room = path.parent().and_then(free_bytes).map(|f| f > total + total / 10).unwrap_or(true);
+            let total: u64 = segments
+                .iter()
+                .filter_map(|s| std::fs::metadata(s).ok())
+                .map(|m| m.len())
+                .sum();
+            let room = path
+                .parent()
+                .and_then(free_bytes)
+                .map(|f| f > total + total / 10)
+                .unwrap_or(true);
             let result = if segments.len() > 1 && !room {
                 // Not enough space to join: keep the parts as separate, playable files.
                 media::keep_parts(&segments, &path);
                 Err("There wasn’t enough free disk space to join the paused parts, so each part was saved as a separate file.".to_string())
             } else {
-                let secs: Vec<String> = segments.iter().map(|p| format!("{:.2}s", media::playable_seconds(p))).collect();
-                log::info!("finalizing {} segment(s): {}", segments.len(), secs.join(", "));
+                let secs: Vec<String> = segments
+                    .iter()
+                    .map(|p| format!("{:.2}s", media::playable_seconds(p)))
+                    .collect();
+                log::info!(
+                    "finalizing {} segment(s): {}",
+                    segments.len(),
+                    secs.join(", ")
+                );
                 media::finalize_segments_cut(&segments, &cuts, &path)
             };
             let _ = std::fs::remove_file(capture::cuts_path(&path));
@@ -1137,16 +1333,26 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                     let mut files: [Option<String>; 2] = [None, None];
                     let mut complete = true;
                     if let Some(dir) = &project_dir {
-                        for (k, kind) in [sideaudio::Source::Mic, sideaudio::Source::System].into_iter().enumerate() {
+                        for (k, kind) in [sideaudio::Source::Mic, sideaudio::Source::System]
+                            .into_iter()
+                            .enumerate()
+                        {
                             let parts: Vec<(Option<(PathBuf, f64)>, f64)> = spans
                                 .iter()
                                 .map(|(i, d)| {
-                                    let p = placed.get(*i).and_then(|v| v.as_ref()).and_then(|v| v.iter().find(|p| p.kind == kind));
+                                    let p = placed
+                                        .get(*i)
+                                        .and_then(|v| v.as_ref())
+                                        .and_then(|v| v.iter().find(|p| p.kind == kind));
                                     (p.map(|p| (p.path.clone(), p.offset)), *d)
                                 })
                                 .collect();
                             let (want_sys, want_mic) = sideaudio::requested();
-                            let recorded = if kind == sideaudio::Source::Mic { want_mic } else { want_sys };
+                            let recorded = if kind == sideaudio::Source::Mic {
+                                want_mic
+                            } else {
+                                want_sys
+                            };
                             if !recorded {
                                 continue;
                             }
@@ -1156,7 +1362,11 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                             if parts.iter().all(|p| p.0.is_none()) {
                                 continue;
                             }
-                            let name = if kind == sideaudio::Source::Mic { project::MIC_FILE } else { project::SYSTEM_FILE };
+                            let name = if kind == sideaudio::Source::Mic {
+                                project::MIC_FILE
+                            } else {
+                                project::SYSTEM_FILE
+                            };
                             match media::join_stem(&parts, &dir.join(name)) {
                                 Ok(()) => files[k] = Some(name.to_string()),
                                 Err(e) => {
@@ -1174,7 +1384,8 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                         p.system_audio = sys_file;
                         p.mic_volume = mic_gain;
                         p.system_volume = sys_gain;
-                        p.volumes_adjustable = complete && (p.microphone.is_some() || p.system_audio.is_some());
+                        p.volumes_adjustable =
+                            complete && (p.microphone.is_some() || p.system_audio.is_some());
                         p.mic_missing_in_video = mic_missing && p.microphone.is_some();
                         p.duration = meta.duration;
                         p.width = meta.width;
@@ -1192,7 +1403,9 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                 });
             }
             if !exists && path.exists() {
-                error.get_or_insert("The recording file couldn’t be completed and may not play.".into());
+                error.get_or_insert(
+                    "The recording file couldn’t be completed and may not play.".into(),
+                );
             }
         }
         for side in sides.iter().flatten() {
@@ -1223,7 +1436,11 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
 
         if restart && !QUITTING.load(Ordering::SeqCst) {
             FINALIZING.store(false, Ordering::SeqCst);
-            let args = st.last_start.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let args = st
+                .last_start
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
             if let Some(args) = args {
                 let app2 = app.clone();
                 std::thread::spawn(move || {
@@ -1237,7 +1454,12 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
         if !QUITTING.load(Ordering::SeqCst) {
             show_main(&app);
         }
-        log::info!("recording finished: saved={} discarded={} error={:?}", !discard && exists, discard, error);
+        log::info!(
+            "recording finished: saved={} discarded={} error={:?}",
+            !discard && exists,
+            discard,
+            error
+        );
         let _ = app.emit(
             "recording-state",
             json!({
@@ -1326,7 +1548,11 @@ extern "C" fn should_terminate(
         false
     })
     .unwrap_or(false);
-    if intercept { TERMINATE_CANCEL } else { TERMINATE_NOW }
+    if intercept {
+        TERMINATE_CANCEL
+    } else {
+        TERMINATE_NOW
+    }
 }
 
 fn install_quit_guard() {
@@ -1337,9 +1563,8 @@ fn install_quit_guard() {
             return;
         };
         let sel = Sel::register(c"applicationShouldTerminate:");
-        let imp: objc2::runtime::Imp = std::mem::transmute(
-            should_terminate as extern "C" fn(_, _, _) -> usize,
-        );
+        let imp: objc2::runtime::Imp =
+            std::mem::transmute(should_terminate as extern "C" fn(_, _, _) -> usize);
         let added = objc2::ffi::class_addMethod(
             cls as *const AnyClass as *mut AnyClass,
             sel,
@@ -1358,7 +1583,11 @@ fn recover_orphans(app: &AppHandle) {
     let root = output_dir(app);
     let mut dirs = vec![root.clone()];
     if let Ok(rd) = std::fs::read_dir(&root) {
-        dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| project::is_project_dir(p)));
+        dirs.extend(
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| project::is_project_dir(p)),
+        );
     }
     let (mut recovered, mut lost) = (0, 0);
     for dir in dirs {
@@ -1377,7 +1606,10 @@ fn recover_orphans(app: &AppHandle) {
                         p.height = meta.height;
                     });
                 }
-            } else if project::load(&dir).map(|p| p.state == "recording" && dir.join(&p.video).exists()).unwrap_or(false) {
+            } else if project::load(&dir)
+                .map(|p| p.state == "recording" && dir.join(&p.video).exists())
+                .unwrap_or(false)
+            {
                 // Finished, but Cuecast was closed before noting it: show it again.
                 if let Some(p) = project::load(&dir) {
                     let video = dir.join(&p.video);
@@ -1391,7 +1623,10 @@ fn recover_orphans(app: &AppHandle) {
                 }
             } else if !dir_has_video(&dir) && l == 0 {
                 // A project whose recording never started (or was lost entirely).
-                if project::load(&dir).map(|p| p.state == "recording").unwrap_or(false) {
+                if project::load(&dir)
+                    .map(|p| p.state == "recording")
+                    .unwrap_or(false)
+                {
                     let _ = std::fs::remove_dir_all(&dir);
                 }
             }
@@ -1413,12 +1648,17 @@ fn recover_orphans(app: &AppHandle) {
 /// Recovers the recordings left in one folder; returns (recovered, lost).
 fn recover_in(dir: &Path) -> (usize, usize) {
     let dir = dir.to_path_buf();
-    let Ok(rd) = std::fs::read_dir(&dir) else { return (0, 0) };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return (0, 0);
+    };
     let mut groups: std::collections::BTreeMap<String, Vec<(usize, PathBuf)>> = Default::default();
     let mut side_files: Vec<PathBuf> = Vec::new();
     for entry in rd.flatten() {
         let p = entry.path();
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         if name.ends_with(".cuts.json") {
             continue; // read below, with its chunks
         }
@@ -1431,16 +1671,29 @@ fn recover_in(dir: &Path) -> (usize, usize) {
             let _ = std::fs::remove_file(&p); // incomplete temporary copies
             continue;
         }
-        if name.starts_with('.') && [".system.m4a", ".mic.m4a", ".ownmic.m4a", ".side.json"].iter().any(|e| name.ends_with(e)) {
+        if name.starts_with('.')
+            && [".system.m4a", ".mic.m4a", ".ownmic.m4a", ".side.json"]
+                .iter()
+                .any(|e| name.ends_with(e))
+        {
             side_files.push(p); // removed once the parts are recovered
             continue;
         }
         // ".{stem}.part{N}.{ext}"
-        let Some(rest) = name.strip_prefix('.') else { continue };
-        let Some((head, ext)) = rest.rsplit_once('.') else { continue };
-        let Some((stem, n)) = head.rsplit_once(".part") else { continue };
+        let Some(rest) = name.strip_prefix('.') else {
+            continue;
+        };
+        let Some((head, ext)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        let Some((stem, n)) = head.rsplit_once(".part") else {
+            continue;
+        };
         let Ok(n) = n.parse::<usize>() else { continue };
-        groups.entry(format!("{stem}.{ext}")).or_default().push((n, p));
+        groups
+            .entry(format!("{stem}.{ext}"))
+            .or_default()
+            .push((n, p));
     }
     let mut recovered = 0;
     let mut lost = 0;
@@ -1459,7 +1712,13 @@ fn recover_in(dir: &Path) -> (usize, usize) {
             .into_iter()
             .map(|(n, p)| (cut_of(n), p))
             .partition(|(_, p)| media::playable_seconds(p) > 0.0);
-        let good: Vec<PathBuf> = good.into_iter().map(|(c, p)| { good_cuts.push(c); p }).collect();
+        let good: Vec<PathBuf> = good
+            .into_iter()
+            .map(|(c, p)| {
+                good_cuts.push(c);
+                p
+            })
+            .collect();
         let bad: Vec<PathBuf> = bad.into_iter().map(|(_, p)| p).collect();
         for p in &bad {
             // The part that was being written when the app died can't be played.
@@ -1472,8 +1731,11 @@ fn recover_in(dir: &Path) -> (usize, usize) {
         }
         // Parts whose voice is only in Cuecast's own microphone recording.
         for seg in &good {
-            let Some((side, sys_gain, mic_gain)) = sideaudio::load_note(seg) else { continue };
-            let mixed = media::align_side(seg, &side).and_then(|mut pl| mix_side(seg, &side, &mut pl, sys_gain, mic_gain));
+            let Some((side, sys_gain, mic_gain)) = sideaudio::load_note(seg) else {
+                continue;
+            };
+            let mixed = media::align_side(seg, &side)
+                .and_then(|mut pl| mix_side(seg, &side, &mut pl, sys_gain, mic_gain));
             match mixed {
                 Ok(()) => log::info!("recovery: microphone restored"),
                 Err(e) => log::warn!("recovery: microphone: {e}"),
@@ -1481,8 +1743,16 @@ fn recover_in(dir: &Path) -> (usize, usize) {
         }
         let mut target = dir.join(&final_name);
         if target.exists() {
-            let stem = final_name.rsplit_once('.').map(|x| x.0).unwrap_or(&final_name).to_string();
-            let ext = final_name.rsplit_once('.').map(|x| x.1).unwrap_or("mp4").to_string();
+            let stem = final_name
+                .rsplit_once('.')
+                .map(|x| x.0)
+                .unwrap_or(&final_name)
+                .to_string();
+            let ext = final_name
+                .rsplit_once('.')
+                .map(|x| x.1)
+                .unwrap_or("mp4")
+                .to_string();
             target = dir.join(format!("{stem} (recovered).{ext}"));
         }
         if let Err(e) = media::finalize_segments_cut(&good, &good_cuts, &target) {
@@ -1523,7 +1793,13 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
 
 fn dir_size(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum()
+        })
         .unwrap_or(0)
 }
 
@@ -1534,17 +1810,24 @@ fn list_recordings(app: AppHandle) -> Vec<RecordingFile> {
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            let fname = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            let fname = p
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
             if fname.starts_with('.') {
                 continue;
             }
             if project::is_project_dir(&p) {
-                let Some(proj) = project::load_or_guess(&p) else { continue };
+                let Some(proj) = project::load_or_guess(&p) else {
+                    continue;
+                };
                 if proj.state == "recording" {
                     continue; // being recorded right now (or recovered at next launch)
                 }
                 let video = p.join(&proj.video);
-                let Ok(meta) = std::fs::metadata(&video) else { continue };
+                let Ok(meta) = std::fs::metadata(&video) else {
+                    continue;
+                };
                 out.push(RecordingFile {
                     name: proj.title,
                     path: video.to_string_lossy().to_string(),
@@ -1554,13 +1837,23 @@ fn list_recordings(app: AppHandle) -> Vec<RecordingFile> {
                 });
                 continue;
             }
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-            if !(ext == "mp4" || ext == "mov") || fname.contains(".mixing.") || fname.contains(".joining.") {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !(ext == "mp4" || ext == "mov")
+                || fname.contains(".mixing.")
+                || fname.contains(".joining.")
+            {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
             out.push(RecordingFile {
-                name: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                name: p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
                 path: p.to_string_lossy().to_string(),
                 kind: "video",
                 size: meta.len(),
@@ -1568,7 +1861,7 @@ fn list_recordings(app: AppHandle) -> Vec<RecordingFile> {
             });
         }
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|b| std::cmp::Reverse(b.modified));
     out
 }
 
@@ -1578,14 +1871,24 @@ fn list_recordings(app: AppHandle) -> Vec<RecordingFile> {
 
 /// (key, label, box width, box height, H.264 bit rate, HEVC bit rate, audio bit rate)
 const EXPORT_PRESETS: [(&str, &str, f64, f64, u32, u32, u32); 3] = [
-    ("high", "High", 1920.0, 1080.0, 8_000_000, 5_000_000, 160_000),
-    ("medium", "Medium", 1280.0, 720.0, 4_000_000, 2_500_000, 128_000),
+    (
+        "high", "High", 1920.0, 1080.0, 8_000_000, 5_000_000, 160_000,
+    ),
+    (
+        "medium", "Medium", 1280.0, 720.0, 4_000_000, 2_500_000, 128_000,
+    ),
     ("low", "Low", 960.0, 540.0, 1_600_000, 1_000_000, 96_000),
 ];
 
 /// Output size and bit rates of a preset for a `w`×`h` video (never upscaled).
-fn export_settings(preset: &str, w: f64, h: f64, hevc: bool) -> Option<(media::VideoEncoding, u32)> {
-    let (_, _, mut bw, mut bh, h264, hevc_bps, audio) = *EXPORT_PRESETS.iter().find(|p| p.0 == preset)?;
+fn export_settings(
+    preset: &str,
+    w: f64,
+    h: f64,
+    hevc: bool,
+) -> Option<(media::VideoEncoding, u32)> {
+    let (_, _, mut bw, mut bh, h264, hevc_bps, audio) =
+        *EXPORT_PRESETS.iter().find(|p| p.0 == preset)?;
     if h > w {
         std::mem::swap(&mut bw, &mut bh); // portrait video: portrait box
     }
@@ -1594,7 +1897,15 @@ fn export_settings(preset: &str, w: f64, h: f64, hevc: bool) -> Option<(media::V
     let (tw, th) = (even(w), even(h));
     let share = ((tw * th) as f64 / (bw * bh)).clamp(0.35, 1.0);
     let base = if hevc { hevc_bps } else { h264 };
-    Some((media::VideoEncoding { hevc, width: tw, height: th, bitrate: (base as f64 * share) as u32 }, audio))
+    Some((
+        media::VideoEncoding {
+            hevc,
+            width: tw,
+            height: th,
+            bitrate: (base as f64 * share) as u32,
+        },
+        audio,
+    ))
 }
 
 /// What the export dialog needs to know about a recording.
@@ -1606,7 +1917,12 @@ async fn export_plan(app: AppHandle, path: String) -> Result<Value, String> {
             let proj = project::load_or_guess(&dir);
             (project::title_of(&dir), proj)
         }
-        None => (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), None),
+        None => (
+            p.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            None,
+        ),
     };
     let p2 = p.clone();
     let meta = tauri::async_runtime::spawn_blocking(move || media::video_meta(&p2))
@@ -1619,7 +1935,15 @@ async fn export_plan(app: AppHandle, path: String) -> Result<Value, String> {
         "bytes_h264": size, "bytes_hevc": size,
     })];
     for (key, label, ..) in EXPORT_PRESETS {
-        let (a, ab) = export_settings(key, meta.width, meta.height, false).unwrap_or((media::VideoEncoding { hevc: false, width: 0, height: 0, bitrate: 0 }, 0));
+        let (a, ab) = export_settings(key, meta.width, meta.height, false).unwrap_or((
+            media::VideoEncoding {
+                hevc: false,
+                width: 0,
+                height: 0,
+                bitrate: 0,
+            },
+            0,
+        ));
         let (b, _) = export_settings(key, meta.width, meta.height, true).unwrap_or((a.clone(), ab));
         let bytes = |v: u32| ((v + ab) as f64 / 8.0 * meta.duration) as u64;
         presets.push(json!({
@@ -1675,34 +1999,52 @@ struct ExportHook {
     done: Box<dyn FnOnce(Result<(), String>) + Send>,
 }
 
-fn start_export(app: AppHandle, args: ExportArgs, cancel: Arc<AtomicBool>, hook: Option<ExportHook>) -> Result<u64, String> {
+fn start_export(
+    app: AppHandle,
+    args: ExportArgs,
+    cancel: Arc<AtomicBool>,
+    hook: Option<ExportHook>,
+) -> Result<u64, String> {
     if capture::is_recording() {
         return Err("Finish the recording first — exporting uses the same video encoder.".into());
     }
     let src = recording_path(&app, &args.path)?;
     let dest = PathBuf::from(&args.dest);
-    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     if ext != "mp4" && ext != "mov" {
         return Err("Exports are saved as .mp4 or .mov files.".into());
     }
     if project::dir_of(&dest).is_some() || dest == src {
         return Err("Choose a place outside the project to save the video.".into());
     }
-    let parent = dest.parent().ok_or("Choose a folder to save the video in.")?.to_path_buf();
+    let parent = dest
+        .parent()
+        .ok_or("Choose a folder to save the video in.")?
+        .to_path_buf();
     std::fs::create_dir_all(&parent).map_err(|e| format!("Couldn’t create the folder: {e}"))?;
 
     let meta = media::video_meta(&src);
     let encoding = if args.preset == "original" {
         None
     } else {
-        Some(export_settings(&args.preset, meta.width, meta.height, args.hevc).ok_or("Unknown quality")?)
+        Some(
+            export_settings(&args.preset, meta.width, meta.height, args.hevc)
+                .ok_or("Unknown quality")?,
+        )
     };
     // Other volumes than recorded: mix the separately kept tracks.
     let mut stems = None;
     if let Some(dir) = project::dir_of(&src) {
         if let Some(p) = project::load_or_guess(&dir) {
             let mv = args.mic_volume.unwrap_or(p.mic_volume).clamp(0.0, 2.0);
-            let sv = args.system_volume.unwrap_or(p.system_volume).clamp(0.0, 2.0);
+            let sv = args
+                .system_volume
+                .unwrap_or(p.system_volume)
+                .clamp(0.0, 2.0);
             let changed = (mv - p.mic_volume).abs() > 0.005 || (sv - p.system_volume).abs() > 0.005;
             if p.mic_missing_in_video && p.microphone.is_some() {
                 // The video has no voice: always add the separate track.
@@ -1710,7 +2052,14 @@ fn start_export(app: AppHandle, args: ExportArgs, cancel: Arc<AtomicBool>, hook:
                 if let Some(m) = &p.microphone {
                     v.push((dir.join(m), 0.0, mv));
                 }
-                v.push((p.system_audio.as_ref().map(|f| dir.join(f)).unwrap_or_else(|| src.clone()), 0.0, sv));
+                v.push((
+                    p.system_audio
+                        .as_ref()
+                        .map(|f| dir.join(f))
+                        .unwrap_or_else(|| src.clone()),
+                    0.0,
+                    sv,
+                ));
                 stems = Some(v);
             } else if p.volumes_adjustable && changed {
                 let mut v: media::Stems = Vec::new();
@@ -1733,9 +2082,17 @@ fn start_export(app: AppHandle, args: ExportArgs, cancel: Arc<AtomicBool>, hook:
 
     let id = EXPORT_ID.fetch_add(1, Ordering::SeqCst);
     capture::lock(&EXPORTS).push((id, cancel.clone()));
-    log::info!("export {id}: {} ({}{})", args.preset, if args.hevc { "HEVC" } else { "H.264" }, if stems.is_some() { ", new volumes" } else { "" });
+    log::info!(
+        "export {id}: {} ({}{})",
+        args.preset,
+        if args.hevc { "HEVC" } else { "H.264" },
+        if stems.is_some() { ", new volumes" } else { "" }
+    );
     std::thread::spawn(move || {
-        let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let tmp = parent.join(format!(".{name}.exporting.{ext}"));
         let last = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
         let app2 = app.clone();
@@ -1753,7 +2110,10 @@ fn start_export(app: AppHandle, args: ExportArgs, cancel: Arc<AtomicBool>, hook:
         };
         let result = match (&encoding, &stems) {
             // Nothing to change: a plain copy is exact and fast.
-            (None, None) => std::fs::copy(&src, &tmp).map(|_| ()).and_then(|_| std::fs::rename(&tmp, &dest)).map_err(|e| e.to_string()),
+            (None, None) => std::fs::copy(&src, &tmp)
+                .map(|_| ())
+                .and_then(|_| std::fs::rename(&tmp, &dest))
+                .map_err(|e| e.to_string()),
             _ => media::convert(&media::Conversion {
                 video: &src,
                 encoding: encoding.as_ref().map(|e| e.0.clone()),
@@ -1778,7 +2138,10 @@ fn start_export(app: AppHandle, args: ExportArgs, cancel: Arc<AtomicBool>, hook:
         capture::lock(&EXPORTS).retain(|(i, _)| *i != id);
         let cancelled = matches!(&result, Err(e) if e == "cancelled");
         match &result {
-            Ok(()) => log::info!("export {id} done: {} bytes", std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)),
+            Ok(()) => log::info!(
+                "export {id} done: {} bytes",
+                std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)
+            ),
             Err(e) => log::warn!("export {id}: {e}"),
         }
         if let Some(done) = on_done {
@@ -1832,7 +2195,11 @@ fn cancel_export(id: u64) {
 #[tauri::command]
 fn open_export(path: String, reveal: bool) -> Result<(), String> {
     let p = PathBuf::from(&path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     if !(ext == "mp4" || ext == "mov") || !p.is_file() {
         return Err("That video no longer exists.".into());
     }
@@ -1848,14 +2215,24 @@ fn open_export(path: String, reveal: bool) -> Result<(), String> {
 async fn recording_meta(path: String) -> media::VideoMeta {
     tauri::async_runtime::spawn_blocking(move || media::video_meta(Path::new(&path)))
         .await
-        .unwrap_or(media::VideoMeta { duration: 0.0, width: 0.0, height: 0.0, thumbnail: None })
+        .unwrap_or(media::VideoMeta {
+            duration: 0.0,
+            width: 0.0,
+            height: 0.0,
+            thumbnail: None,
+        })
 }
 
 /// Only recordings inside the recordings folder may be opened / revealed / trashed.
 fn recording_path(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
-    let p = std::fs::canonicalize(path).map_err(|_| "That recording no longer exists.".to_string())?;
+    let p =
+        std::fs::canonicalize(path).map_err(|_| "That recording no longer exists.".to_string())?;
     let dir = std::fs::canonicalize(output_dir(app)).map_err(|e| e.to_string())?;
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     if p.starts_with(&dir) && (ext == "mp4" || ext == "mov") {
         Ok(p)
     } else {
@@ -1874,7 +2251,10 @@ fn open_file(app: AppHandle, path: String) -> Result<(), String> {
 fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
     let p = recording_path(&app, &path)?;
     let target = project::dir_of(&p).unwrap_or(p);
-    let _ = std::process::Command::new("open").arg("-R").arg(&target).status();
+    let _ = std::process::Command::new("open")
+        .arg("-R")
+        .arg(&target)
+        .status();
     Ok(())
 }
 
@@ -1902,7 +2282,9 @@ fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
     let url = UPDATE_URL.ok_or("Updates aren’t set up in this build.")?;
     app.updater_builder()
-        .endpoints(vec![url.parse().map_err(|e: url::ParseError| e.to_string())?])
+        .endpoints(vec![url
+            .parse()
+            .map_err(|e: url::ParseError| e.to_string())?])
         .map_err(|e| e.to_string())?
         .build()
         .map_err(|e| e.to_string())
@@ -1944,9 +2326,16 @@ fn updates_enabled() -> bool {
 fn open_acknowledgements(app: AppHandle) -> Result<(), String> {
     let path = app
         .path()
-        .resolve("THIRD_PARTY_LICENSES.txt", tauri::path::BaseDirectory::Resource)
+        .resolve(
+            "THIRD_PARTY_LICENSES.txt",
+            tauri::path::BaseDirectory::Resource,
+        )
         .map_err(|e| e.to_string())?;
-    std::process::Command::new("open").arg("-e").arg(path).status().map_err(|e| e.to_string())?;
+    std::process::Command::new("open")
+        .arg("-e")
+        .arg(path)
+        .status()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1974,7 +2363,9 @@ fn open_log_folder(app: AppHandle) {
 
 #[tauri::command]
 fn open_output_dir(app: AppHandle) {
-    let _ = std::process::Command::new("open").arg(output_dir(&app)).status();
+    let _ = std::process::Command::new("open")
+        .arg(output_dir(&app))
+        .status();
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,13 +2373,39 @@ fn open_output_dir(app: AppHandle) {
 // ---------------------------------------------------------------------------
 
 fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
-    let record = MenuItem::with_id(app, "tray-record", with_shortcut("Start Recording", shortcuts::Action::Record), true, None::<&str>)?;
-    *TRAY_RECORD_ITEM.lock().unwrap_or_else(|p| p.into_inner()) = Some(capture::SendBox(record.clone()));
-    let pause = MenuItem::with_id(app, "tray-pause", with_shortcut("Pause Recording", shortcuts::Action::Pause), false, None::<&str>)?;
-    *TRAY_PAUSE_ITEM.lock().unwrap_or_else(|p| p.into_inner()) = Some(capture::SendBox(pause.clone()));
-    let prompter = MenuItem::with_id(app, "tray-prompter", "Show / Hide Teleprompter", true, None::<&str>)?;
+    let record = MenuItem::with_id(
+        app,
+        "tray-record",
+        with_shortcut("Start Recording", shortcuts::Action::Record),
+        true,
+        None::<&str>,
+    )?;
+    *TRAY_RECORD_ITEM.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some(capture::SendBox(record.clone()));
+    let pause = MenuItem::with_id(
+        app,
+        "tray-pause",
+        with_shortcut("Pause Recording", shortcuts::Action::Pause),
+        false,
+        None::<&str>,
+    )?;
+    *TRAY_PAUSE_ITEM.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some(capture::SendBox(pause.clone()));
+    let prompter = MenuItem::with_id(
+        app,
+        "tray-prompter",
+        "Show / Hide Teleprompter",
+        true,
+        None::<&str>,
+    )?;
     let show = MenuItem::with_id(app, "tray-show", "Open Cuecast", true, None::<&str>)?;
-    let folder = MenuItem::with_id(app, "tray-folder", "Open Recordings Folder", true, None::<&str>)?;
+    let folder = MenuItem::with_id(
+        app,
+        "tray-folder",
+        "Open Recordings Folder",
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "tray-quit", "Quit Cuecast", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -2051,9 +2468,16 @@ fn selftest(app: AppHandle, mode: String) {
             });
         }
     });
-    eprintln!("[selftest] {} displays, {} windows", sources.displays.len(), sources.windows.len());
+    eprintln!(
+        "[selftest] {} displays, {} windows",
+        sources.displays.len(),
+        sources.windows.len()
+    );
     for w in &sources.windows {
-        eprintln!("[selftest] window {} '{}' / {} {}x{}", w.id, w.title, w.app, w.width, w.height);
+        eprintln!(
+            "[selftest] window {} '{}' / {} {}x{}",
+            w.id, w.title, w.app, w.width, w.height
+        );
     }
     let args: StartArgs = serde_json::from_value(json!({
         "mode": mode,
@@ -2095,10 +2519,15 @@ fn selftest(app: AppHandle, mode: String) {
         std::thread::sleep(Duration::from_secs(2));
         let _ = app.run_on_main_thread(|| unsafe {
             let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
-            ws.notificationCenter().postNotificationName_object(objc2_app_kit::NSWorkspaceWillSleepNotification, None);
+            ws.notificationCenter()
+                .postNotificationName_object(objc2_app_kit::NSWorkspaceWillSleepNotification, None);
         });
         std::thread::sleep(Duration::from_secs(2));
-        eprintln!("[selftest] after sleep notification: paused={} at {:.2}s", capture::is_paused(), capture::recorded_seconds());
+        eprintln!(
+            "[selftest] after sleep notification: paused={} at {:.2}s",
+            capture::is_paused(),
+            capture::recorded_seconds()
+        );
         eprintln!("[selftest] resume: {:?}", resume_flow(&app));
         std::thread::sleep(Duration::from_secs(2));
         eprintln!("[selftest] stop: {:?}", stop_flow(&app));
@@ -2107,24 +2536,43 @@ fn selftest(app: AppHandle, mode: String) {
     if std::env::var("CUECAST_SELFTEST_QUIT").is_ok() {
         // Same message the Quit menu item / Dock / logout send.
         std::thread::sleep(Duration::from_secs(3));
-        eprintln!("[selftest] sending terminate: at {:.2}s", capture::recorded_seconds());
+        eprintln!(
+            "[selftest] sending terminate: at {:.2}s",
+            capture::recorded_seconds()
+        );
         let _ = app.run_on_main_thread(|| {
             if let Some(mtm) = objc2::MainThreadMarker::new() {
                 objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None);
             }
         });
         std::thread::sleep(Duration::from_secs(1));
-        eprintln!("[selftest] still alive after terminate: recording={} finalizing={}", capture::is_recording(), FINALIZING.load(Ordering::SeqCst));
+        eprintln!(
+            "[selftest] still alive after terminate: recording={} finalizing={}",
+            capture::is_recording(),
+            FINALIZING.load(Ordering::SeqCst)
+        );
         return;
     }
     if std::env::var("CUECAST_SELFTEST_PAUSE").is_ok() {
-        let beep = || { let _ = std::process::Command::new("afplay").arg("/System/Library/Sounds/Sosumi.aiff").status(); };
+        let beep = || {
+            let _ = std::process::Command::new("afplay")
+                .arg("/System/Library/Sounds/Sosumi.aiff")
+                .status();
+        };
         std::thread::sleep(Duration::from_secs(2));
-        eprintln!("[selftest] pause: {:?} at {:.2}s", pause_flow(&app), capture::recorded_seconds());
+        eprintln!(
+            "[selftest] pause: {:?} at {:.2}s",
+            pause_flow(&app),
+            capture::recorded_seconds()
+        );
         std::thread::sleep(Duration::from_millis(500));
         beep(); // must NOT be in the video
         std::thread::sleep(Duration::from_millis(1500));
-        eprintln!("[selftest] paused={} at {:.2}s", capture::is_paused(), capture::recorded_seconds());
+        eprintln!(
+            "[selftest] paused={} at {:.2}s",
+            capture::is_paused(),
+            capture::recorded_seconds()
+        );
         eprintln!("[selftest] resume: {:?}", resume_flow(&app));
         std::thread::sleep(Duration::from_millis(700));
         beep(); // must be in the video, ~2.7s in
@@ -2133,7 +2581,10 @@ fn selftest(app: AppHandle, mode: String) {
             eprintln!("[selftest] pause before stop: {:?}", pause_flow(&app));
         }
     } else {
-        let secs = std::env::var("CUECAST_SELFTEST_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let secs = std::env::var("CUECAST_SELFTEST_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
         std::thread::sleep(Duration::from_secs(secs));
     }
     eprintln!("[selftest] recorded {:.2}s", capture::recorded_seconds());

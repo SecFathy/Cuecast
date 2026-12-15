@@ -2,6 +2,8 @@
 name = "cuecast"
 version = "1.0.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/SecFathy/Cuecast"
 description = "Cuecast — modern screen recorder with teleprompter for macOS"
 
 [build-dependencies]

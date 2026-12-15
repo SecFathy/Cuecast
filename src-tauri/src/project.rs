@@ -108,11 +108,16 @@ pub fn load_or_guess(dir: &Path) -> Option<Project> {
 }
 
 pub fn title_of(dir: &Path) -> String {
-    dir.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+    dir.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 fn find_video(dir: &Path) -> Option<String> {
-    ["recording.mp4", "recording.mov"].into_iter().find(|n| dir.join(n).exists()).map(String::from)
+    ["recording.mp4", "recording.mov"]
+        .into_iter()
+        .find(|n| dir.join(n).exists())
+        .map(String::from)
 }
 
 /// Writes `project.json` (atomically).
@@ -126,7 +131,9 @@ pub fn save(dir: &Path, p: &Project) -> Result<(), String> {
 /// Updates `project.json` of the project `video` belongs to.
 pub fn update(video: &Path, f: impl FnOnce(&mut Project)) {
     let Some(dir) = dir_of(video) else { return };
-    let Some(mut p) = load_or_guess(&dir) else { return };
+    let Some(mut p) = load_or_guess(&dir) else {
+        return;
+    };
     f(&mut p);
     if let Err(e) = save(&dir, &p) {
         log::warn!("could not update the project: {e}");

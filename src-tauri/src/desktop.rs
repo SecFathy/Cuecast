@@ -20,8 +20,14 @@ fn marker() -> PathBuf {
 /// Call once at startup: restores icons if a previous session died while they were hidden.
 pub fn recover() {
     let path = marker();
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let original = if text.trim().is_empty() { None } else { Some(text.trim().to_string()) };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let original = if text.trim().is_empty() {
+        None
+    } else {
+        Some(text.trim().to_string())
+    };
     *ORIGINAL.lock().unwrap_or_else(|p| p.into_inner()) = Some(original);
     restore_icons();
 }
@@ -56,7 +62,13 @@ pub fn hide_icons() -> bool {
         return false; // already hidden by the user
     }
     let ok = Command::new("defaults")
-        .args(["write", "com.apple.finder", "CreateDesktop", "-bool", "false"])
+        .args([
+            "write",
+            "com.apple.finder",
+            "CreateDesktop",
+            "-bool",
+            "false",
+        ])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
@@ -64,7 +76,10 @@ pub fn hide_icons() -> bool {
         // Without the marker a crash would leave the icons hidden for good, so
         // don't hide them at all if it can't be written.
         let m = marker();
-        let written = m.parent().map(|d| std::fs::create_dir_all(d).is_ok()).unwrap_or(false)
+        let written = m
+            .parent()
+            .map(|d| std::fs::create_dir_all(d).is_ok())
+            .unwrap_or(false)
             && std::fs::write(&m, original.clone().unwrap_or_default()).is_ok();
         if !written {
             write_pref(original.as_deref());
@@ -97,7 +112,13 @@ fn write_pref(original: Option<&str>) {
         }
         Some(_) => {
             let _ = Command::new("defaults")
-                .args(["write", "com.apple.finder", "CreateDesktop", "-bool", "true"])
+                .args([
+                    "write",
+                    "com.apple.finder",
+                    "CreateDesktop",
+                    "-bool",
+                    "true",
+                ])
                 .status();
         }
     }

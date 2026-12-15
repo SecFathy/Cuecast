@@ -16,6 +16,7 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 ![Rust](https://img.shields.io/badge/Rust-2021-1c1a24?style=for-the-badge&logo=rust&logoColor=white)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?style=for-the-badge&logo=tauri&logoColor=white)
 ![Universal](https://img.shields.io/badge/Apple_Silicon_%2B_Intel-universal-9b5cf6?style=for-the-badge)
+![MIT license](https://img.shields.io/badge/License-MIT-22b455?style=for-the-badge)
 
 [Features](#features) · [Get started](#get-started) · [Course mode](#course-mode) · [Export speed](#export-speed) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Build & release](#build--release)
 
@@ -285,6 +286,10 @@ never share it. Without it you can't ship updates to existing installs.
 | Permissions are asked for again after an update | Expected with the default signing. A Developer ID build avoids it |
 | Desktop icons are still hidden | Reopen Cuecast, or run `defaults delete com.apple.finder CreateDesktop; killall Finder` |
 | Anything else | **Settings → Support → Show Logs**, or open `~/Library/Logs/app.cuecast.recorder/Cuecast.log` |
+
+## License
+
+Cuecast is open source under the [MIT License](LICENSE).
 
 ## Acknowledgements
 

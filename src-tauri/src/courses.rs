@@ -108,12 +108,19 @@ pub fn init(dir: &Path) {
         Ok(t) => serde_json::from_str::<Store>(&t).unwrap_or_else(|e| {
             // Never overwrite a list that can't be read.
             log::error!("courses.json: {e}");
-            let _ = std::fs::rename(&path, dir.join(format!("courses-unreadable-{}.json", new_id())));
+            let _ = std::fs::rename(
+                &path,
+                dir.join(format!("courses-unreadable-{}.json", new_id())),
+            );
             Store::default()
         }),
         Err(_) => Store::default(),
     };
-    for t in store.courses.iter_mut().flat_map(|c| c.tutorials.iter_mut()) {
+    for t in store
+        .courses
+        .iter_mut()
+        .flat_map(|c| c.tutorials.iter_mut())
+    {
         if ["exporting", "waiting", "uploading"].contains(&t.status.as_str()) {
             t.status = "failed".into();
             t.error = "Cuecast was closed before this finished. Press Retry to continue.".into();
@@ -148,14 +155,23 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension("json.tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     f.write_all(text.as_bytes())?;
     drop(f);
     std::fs::rename(&tmp, path)
 }
 
 fn find<'a>(s: &'a mut Store, course: &str, tutorial: &str) -> Option<&'a mut Tutorial> {
-    s.courses.iter_mut().find(|c| c.id == course)?.tutorials.iter_mut().find(|t| t.id == tutorial)
+    s.courses
+        .iter_mut()
+        .find(|c| c.id == course)?
+        .tutorials
+        .iter_mut()
+        .find(|t| t.id == tutorial)
 }
 
 fn random(n: usize) -> String {
@@ -166,12 +182,25 @@ fn random(n: usize) -> String {
 
 fn new_id() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
-    format!("{}-{}", chrono::Local::now().timestamp_millis(), N.fetch_add(1, Ordering::SeqCst))
+    format!(
+        "{}-{}",
+        chrono::Local::now().timestamp_millis(),
+        N.fetch_add(1, Ordering::SeqCst)
+    )
 }
 
 /// A name without characters that files can't have.
 fn file_name(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c == '/' || c == ':' || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
     let s = s.trim().trim_start_matches('.').trim();
     let mut out = String::new();
     for c in s.chars() {
@@ -180,7 +209,11 @@ fn file_name(name: &str) -> String {
         }
         out.push(c);
     }
-    if out.is_empty() { "Untitled".into() } else { out }
+    if out.is_empty() {
+        "Untitled".into()
+    } else {
+        out
+    }
 }
 
 fn clean_name(name: &str, what: &str) -> Result<String, String> {
@@ -205,18 +238,31 @@ struct ClientInfo {
 
 fn built_in_client() -> Option<ClientInfo> {
     let id = option_env!("CUECAST_GOOGLE_CLIENT_ID").filter(|s| !s.is_empty())?;
-    Some(ClientInfo { id: id.into(), secret: option_env!("CUECAST_GOOGLE_CLIENT_SECRET").unwrap_or("").into() })
+    Some(ClientInfo {
+        id: id.into(),
+        secret: option_env!("CUECAST_GOOGLE_CLIENT_SECRET")
+            .unwrap_or("")
+            .into(),
+    })
 }
 
 fn parse_client(text: &str) -> Result<ClientInfo, String> {
-    let bad = || "That isn’t a Google client file. Download the JSON of your “Desktop app” client and choose it here.".to_string();
+    let bad = || {
+        "That isn’t a Google client file. Download the JSON of your “Desktop app” client and choose it here.".to_string()
+    };
     let v: Value = serde_json::from_str(text).map_err(|_| bad())?;
     if v.get("web").is_some() {
-        return Err("This file is for a “Web application” client. Create a “Desktop app” client instead.".into());
+        return Err(
+            "This file is for a “Web application” client. Create a “Desktop app” client instead."
+                .into(),
+        );
     }
     let i = v.get("installed").ok_or_else(bad)?;
     let get = |k: &str| i.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let c = ClientInfo { id: get("client_id"), secret: get("client_secret") };
+    let c = ClientInfo {
+        id: get("client_id"),
+        secret: get("client_secret"),
+    };
     if !c.id.ends_with(".apps.googleusercontent.com") {
         return Err(bad());
     }
@@ -238,7 +284,10 @@ fn client() -> Result<ClientInfo, String> {
 #[cfg(debug_assertions)]
 fn test_secret_file(account: &str) -> Option<PathBuf> {
     std::env::var("CUECAST_SELFTEST_DIR").ok()?;
-    Some(DIR.get()?.join(format!("test-token-{}", file_name(account))))
+    Some(
+        DIR.get()?
+            .join(format!("test-token-{}", file_name(account))),
+    )
 }
 
 const KEYCHAIN: &str = "Cuecast Google Drive";
@@ -257,7 +306,9 @@ fn load_secret(account: &str) -> Option<String> {
     if let Some(f) = test_secret_file(account) {
         return std::fs::read_to_string(f).ok();
     }
-    security_framework::passwords::get_generic_password(KEYCHAIN, account).ok().and_then(|b| String::from_utf8(b).ok())
+    security_framework::passwords::get_generic_password(KEYCHAIN, account)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
 }
 
 fn delete_secret(account: &str) {
@@ -281,10 +332,18 @@ fn base(real: &str) -> String {
     }
     real.to_string()
 }
-fn auth_url() -> String { base("https://accounts.google.com") + "/o/oauth2/v2/auth" }
-fn token_url() -> String { base("https://oauth2.googleapis.com") + "/token" }
-fn revoke_url() -> String { base("https://oauth2.googleapis.com") + "/revoke" }
-fn api() -> String { base("https://www.googleapis.com") }
+fn auth_url() -> String {
+    base("https://accounts.google.com") + "/o/oauth2/v2/auth"
+}
+fn token_url() -> String {
+    base("https://oauth2.googleapis.com") + "/token"
+}
+fn revoke_url() -> String {
+    base("https://oauth2.googleapis.com") + "/revoke"
+}
+fn api() -> String {
+    base("https://www.googleapis.com")
+}
 
 fn http() -> Result<&'static Client, String> {
     static HTTP: OnceLock<Result<Client, String>> = OnceLock::new();
@@ -305,7 +364,9 @@ fn http() -> Result<&'static Client, String> {
 }
 
 fn form(fields: &[(&str, &str)]) -> String {
-    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish()
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(fields)
+        .finish()
 }
 
 fn post_form(url: &str, fields: &[(&str, &str)]) -> Result<Response, String> {
@@ -319,12 +380,16 @@ fn post_form(url: &str, fields: &[(&str, &str)]) -> Result<Response, String> {
 }
 
 const OFFLINE: &str = "Couldn’t reach Google. Check your internet connection and try again.";
-const SIGN_IN_AGAIN: &str = "Your Google sign-in has expired. Sign in again in Courses, then press Retry.";
+const SIGN_IN_AGAIN: &str =
+    "Your Google sign-in has expired. Sign in again in Courses, then press Retry.";
 
 fn remember_access(account: &str, v: &Value) -> Option<String> {
     let t = v["access_token"].as_str()?.to_string();
     let secs = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(120);
-    lock(&ACCESS).get_or_insert_with(HashMap::new).insert(account.into(), (t.clone(), Instant::now() + Duration::from_secs(secs)));
+    lock(&ACCESS).get_or_insert_with(HashMap::new).insert(
+        account.into(),
+        (t.clone(), Instant::now() + Duration::from_secs(secs)),
+    );
     Some(t)
 }
 
@@ -351,7 +416,11 @@ fn access_token(account: &str, fresh: bool) -> Result<String, Fail> {
     }
     let c = client().map_err(Fail::Final)?;
     let refresh = load_secret(account).ok_or_else(|| Fail::Final(SIGN_IN_AGAIN.into()))?;
-    let mut f = vec![("client_id", c.id.as_str()), ("grant_type", "refresh_token"), ("refresh_token", refresh.as_str())];
+    let mut f = vec![
+        ("client_id", c.id.as_str()),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh.as_str()),
+    ];
     if !c.secret.is_empty() {
         f.push(("client_secret", c.secret.as_str()));
     }
@@ -359,11 +428,17 @@ fn access_token(account: &str, fresh: bool) -> Result<String, Fail> {
     let status = r.status();
     let v: Value = r.json().unwrap_or_default();
     if status.is_success() {
-        return remember_access(account, &v).ok_or_else(|| Fail::Temporary("Google’s answer couldn’t be read.".into()));
+        return remember_access(account, &v)
+            .ok_or_else(|| Fail::Temporary("Google’s answer couldn’t be read.".into()));
     }
-    log::warn!("google sign-in refresh: {status} {}", v["error"].as_str().unwrap_or(""));
+    log::warn!(
+        "google sign-in refresh: {status} {}",
+        v["error"].as_str().unwrap_or("")
+    );
     if status.is_server_error() || status.as_u16() == 429 {
-        return Err(Fail::Temporary("Google is busy. Try again in a moment.".into()));
+        return Err(Fail::Temporary(
+            "Google is busy. Try again in a moment.".into(),
+        ));
     }
     Err(Fail::Final(if v["error"] == "invalid_grant" {
         mark_expired(account);
@@ -376,7 +451,10 @@ fn access_token(account: &str, fresh: bool) -> Result<String, Fail> {
 /// What a failed Drive request means.
 fn drive_error(status: u16, body: &str) -> Fail {
     let v: Value = serde_json::from_str(body).unwrap_or_default();
-    let reason = v["error"]["errors"][0]["reason"].as_str().unwrap_or("").to_string();
+    let reason = v["error"]["errors"][0]["reason"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     log::warn!("google drive: {status} {reason}");
     match (status, reason.as_str()) {
         (403, "rateLimitExceeded" | "userRateLimitExceeded") | (408 | 429, _) | (500.., _) => {
@@ -391,11 +469,18 @@ fn drive_error(status: u16, body: &str) -> Fail {
 }
 
 fn plain(f: Fail) -> String {
-    match f { Fail::Temporary(m) | Fail::Final(m) => m }
+    match f {
+        Fail::Temporary(m) | Fail::Final(m) => m,
+    }
 }
 
 fn get_json(url: &str, token: &str) -> Result<Value, String> {
-    let r = http()?.get(url).bearer_auth(token).timeout(Duration::from_secs(60)).send().map_err(|_| OFFLINE.to_string())?;
+    let r = http()?
+        .get(url)
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .map_err(|_| OFFLINE.to_string())?;
     let status = r.status().as_u16();
     let body = r.text().map_err(|_| OFFLINE.to_string())?;
     if status != 200 {
@@ -406,7 +491,11 @@ fn get_json(url: &str, token: &str) -> Result<Value, String> {
 
 /// Google ids are used in addresses: accept only their usual characters.
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() < 200 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty()
+        && id.len() < 200
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +506,11 @@ fn open_browser(url: &str) -> Result<(), String> {
     #[cfg(debug_assertions)]
     if std::env::var("CUECAST_DEBUG_GOOGLE").is_ok() {
         let u = url.to_string();
-        std::thread::spawn(move || { let _ = std::process::Command::new("curl").args(["-sL", "-o", "/dev/null", &u]).status(); });
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("curl")
+                .args(["-sL", "-o", "/dev/null", &u])
+                .status();
+        });
         return Ok(());
     }
     match std::process::Command::new("open").arg(url).status() {
@@ -427,7 +520,11 @@ fn open_browser(url: &str) -> Result<(), String> {
 }
 
 /// Waits for the browser to come back with Google's answer.
-fn wait_for_redirect(listener: &TcpListener, state: &str, cancel: &AtomicBool) -> Result<HashMap<String, String>, String> {
+fn wait_for_redirect(
+    listener: &TcpListener,
+    state: &str,
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, String>, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(600);
     loop {
@@ -453,18 +550,30 @@ fn wait_for_redirect(listener: &TcpListener, state: &str, cancel: &AtomicBool) -
             }
         }
         let text = String::from_utf8_lossy(&buf);
-        let target = text.lines().next().and_then(|l| l.strip_prefix("GET ")).and_then(|l| l.split(' ').next()).unwrap_or("");
+        let target = text
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("GET "))
+            .and_then(|l| l.split(' ').next())
+            .unwrap_or("");
         let params: HashMap<String, String> = url::Url::parse(&format!("http://127.0.0.1{target}"))
             .map(|u| u.query_pairs().into_owned().collect())
             .unwrap_or_default();
         // Anything that isn't the answer to this very request is ignored.
-        let ours = params.get("state").map(|s| s == state).unwrap_or(false) && (params.contains_key("code") || params.contains_key("error"));
+        let ours = params.get("state").map(|s| s == state).unwrap_or(false)
+            && (params.contains_key("code") || params.contains_key("error"));
         let (status, msg) = if !ours {
             ("404 Not Found", "Not found")
         } else if params.contains_key("error") {
-            ("200 OK", "Nothing was changed. You can close this page and return to Cuecast.")
+            (
+                "200 OK",
+                "Nothing was changed. You can close this page and return to Cuecast.",
+            )
         } else {
-            ("200 OK", "Done. You can close this page and return to Cuecast.")
+            (
+                "200 OK",
+                "Done. You can close this page and return to Cuecast.",
+            )
         };
         let html = format!("<!doctype html><meta charset=utf-8><title>Cuecast</title><body style=\"font:17px -apple-system,sans-serif;display:grid;place-items:center;height:90vh;color:#1c1a24\"><p>{msg}</p>");
         let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{html}", html.len());
@@ -482,25 +591,46 @@ struct SignIn {
 }
 
 /// Signs in through the browser; with `pick`, the user also selects a folder there.
-fn sign_in(app: &AppHandle, account_hint: &str, pick: bool, cancel: &AtomicBool) -> Result<SignIn, String> {
+fn sign_in(
+    app: &AppHandle,
+    account_hint: &str,
+    pick: bool,
+    cancel: &AtomicBool,
+) -> Result<SignIn, String> {
     let c = client()?;
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Couldn’t wait for the browser: {e}"))?;
-    let redirect = format!("http://127.0.0.1:{}", listener.local_addr().map_err(|e| e.to_string())?.port());
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Couldn’t wait for the browser: {e}"))?;
+    let redirect = format!(
+        "http://127.0.0.1:{}",
+        listener.local_addr().map_err(|e| e.to_string())?.port()
+    );
     let (state, verifier) = (random(24), random(48));
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(Sha256::digest(verifier.as_bytes()));
     let mut q = vec![
         ("client_id", c.id.as_str()),
         ("redirect_uri", redirect.as_str()),
         ("response_type", "code"),
         ("scope", SCOPE),
         ("access_type", "offline"),
-        ("prompt", if pick || !account_hint.is_empty() { "consent" } else { "select_account consent" }),
+        (
+            "prompt",
+            if pick || !account_hint.is_empty() {
+                "consent"
+            } else {
+                "select_account consent"
+            },
+        ),
         ("state", state.as_str()),
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
     ];
     if pick {
-        q.extend([("trigger_onepick", "true"), ("allow_folder_selection", "true"), ("mimetypes", FOLDER_TYPE)]);
+        q.extend([
+            ("trigger_onepick", "true"),
+            ("allow_folder_selection", "true"),
+            ("mimetypes", FOLDER_TYPE),
+        ]);
     }
     if !account_hint.is_empty() {
         q.push(("login_hint", account_hint));
@@ -510,7 +640,11 @@ fn sign_in(app: &AppHandle, account_hint: &str, pick: bool, cancel: &AtomicBool)
     crate::show_main_window(app.clone());
     if let Some(e) = answer.get("error") {
         log::info!("google sign-in: {e}");
-        return Err(if e == "access_denied" { CANCELLED.into() } else { format!("Google couldn’t complete the sign-in ({e}).") });
+        return Err(if e == "access_denied" {
+            CANCELLED.into()
+        } else {
+            format!("Google couldn’t complete the sign-in ({e}).")
+        });
     }
     let code = answer.get("code").cloned().unwrap_or_default();
     let mut f = vec![
@@ -528,14 +662,30 @@ fn sign_in(app: &AppHandle, account_hint: &str, pick: bool, cancel: &AtomicBool)
     let v: Value = r.json().unwrap_or_default();
     let token = v["access_token"].as_str().unwrap_or("").to_string();
     if !status.is_success() || token.is_empty() {
-        log::warn!("google sign-in: {status} {}", v["error"].as_str().unwrap_or(""));
+        log::warn!(
+            "google sign-in: {status} {}",
+            v["error"].as_str().unwrap_or("")
+        );
         return Err("Google didn’t accept the sign-in. Check the Google client file in Courses, then try again.".into());
     }
-    if v["scope"].as_str().is_some_and(|s| !s.split(' ').any(|x| x == SCOPE)) {
-        return Err("Google Drive access wasn’t allowed. Sign in again and allow it to upload tutorials.".into());
+    if v["scope"]
+        .as_str()
+        .is_some_and(|s| !s.split(' ').any(|x| x == SCOPE))
+    {
+        return Err(
+            "Google Drive access wasn’t allowed. Sign in again and allow it to upload tutorials."
+                .into(),
+        );
     }
-    let about = get_json(&format!("{}/drive/v3/about?fields=user(emailAddress)", api()), &token)?;
-    let account = about["user"]["emailAddress"].as_str().filter(|s| !s.is_empty()).ok_or("Google didn’t say which account was used.")?.to_string();
+    let about = get_json(
+        &format!("{}/drive/v3/about?fields=user(emailAddress)", api()),
+        &token,
+    )?;
+    let account = about["user"]["emailAddress"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Google didn’t say which account was used.")?
+        .to_string();
     if let Some(refresh) = v["refresh_token"].as_str() {
         save_secret(&account, refresh)?;
     } else if load_secret(&account).is_none() {
@@ -548,21 +698,41 @@ fn sign_in(app: &AppHandle, account_hint: &str, pick: bool, cancel: &AtomicBool)
             s.accounts.push(account.clone());
         }
     });
-    let picked = answer.get("picked_file_ids").and_then(|s| s.split(',').next()).map(|s| s.trim().to_string()).filter(|s| valid_id(s));
-    Ok(SignIn { account, token, picked })
+    let picked = answer
+        .get("picked_file_ids")
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| valid_id(s));
+    Ok(SignIn {
+        account,
+        token,
+        picked,
+    })
 }
 
 fn pick_folder(app: &AppHandle, account_hint: &str, cancel: &AtomicBool) -> Result<Folder, String> {
-    let SignIn { account, token, picked } = sign_in(app, account_hint, true, cancel)?;
-    let id = picked.ok_or("No folder was chosen. Select a folder in the Google Drive window, then press Select.")?;
+    let SignIn {
+        account,
+        token,
+        picked,
+    } = sign_in(app, account_hint, true, cancel)?;
+    let id = picked.ok_or(
+        "No folder was chosen. Select a folder in the Google Drive window, then press Select.",
+    )?;
     let meta = get_json(&format!("{}/drive/v3/files/{id}?fields=id,name,mimeType,capabilities(canAddChildren)&supportsAllDrives=true", api()), &token)?;
     if meta["mimeType"] != FOLDER_TYPE {
         return Err("That’s a file. Choose a folder instead.".into());
     }
     if meta["capabilities"]["canAddChildren"] == false {
-        return Err("You can view that folder but not add files to it. Choose another folder.".into());
+        return Err(
+            "You can view that folder but not add files to it. Choose another folder.".into(),
+        );
     }
-    Ok(Folder { id, name: meta["name"].as_str().unwrap_or("Folder").into(), account })
+    Ok(Folder {
+        id,
+        name: meta["name"].as_str().unwrap_or("Folder").into(),
+        account,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -587,7 +757,11 @@ fn end_job(id: &str) {
 }
 
 fn cancel_job(id: &str) -> bool {
-    lock(&JOBS).as_ref().and_then(|j| j.get(id)).map(|c| c.store(true, Ordering::SeqCst)).is_some()
+    lock(&JOBS)
+        .as_ref()
+        .and_then(|j| j.get(id))
+        .map(|c| c.store(true, Ordering::SeqCst))
+        .is_some()
 }
 
 fn fail(app: &AppHandle, course: &str, tutorial: &str, e: &str) {
@@ -605,7 +779,11 @@ fn fail(app: &AppHandle, course: &str, tutorial: &str, e: &str) {
 }
 
 fn progress(app: &AppHandle, tutorial: &str, f: f64) {
-    let _ = app.emit_to("main", "course-progress", json!({ "tutorial": tutorial, "progress": f }));
+    let _ = app.emit_to(
+        "main",
+        "course-progress",
+        json!({ "tutorial": tutorial, "progress": f }),
+    );
 }
 
 /// Exports a tutorial (unless that's done already), then uploads it if the course uses Google Drive.
@@ -618,9 +796,18 @@ fn run(app: &AppHandle, course: &str, tutorial: &str) -> Result<(), String> {
     r
 }
 
-fn prepare(app: &AppHandle, course: &str, tutorial: &str, cancel: Arc<AtomicBool>) -> Result<(), String> {
+fn prepare(
+    app: &AppHandle,
+    course: &str,
+    tutorial: &str,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), String> {
     let (t, course_name) = with_store(|s| {
-        let name = s.courses.iter().find(|c| c.id == course).map(|c| c.name.clone());
+        let name = s
+            .courses
+            .iter()
+            .find(|c| c.id == course)
+            .map(|c| c.name.clone());
         find(s, course, tutorial).cloned().zip(name)
     })
     .ok_or("That tutorial no longer exists.")?;
@@ -630,7 +817,9 @@ fn prepare(app: &AppHandle, course: &str, tutorial: &str, cancel: Arc<AtomicBool
         return Ok(());
     }
     // Exports/<Course>/<Tutorial>.mp4, never replacing another video.
-    let dir = crate::output_dir(app).join("Exports").join(file_name(&course_name));
+    let dir = crate::output_dir(app)
+        .join("Exports")
+        .join(file_name(&course_name));
     let stem = file_name(&t.name);
     let mut dest = dir.join(format!("{stem}.mp4"));
     let mut n = 2;
@@ -768,14 +957,25 @@ fn put(session: &str, token: &str, range: String, body: Vec<u8>) -> Step {
         .header("Content-Length", body.len())
         .body(body)
         .send();
-    let Ok(r) = sent else { return Step::Fail(Fail::Temporary(OFFLINE.into())) };
+    let Ok(r) = sent else {
+        return Step::Fail(Fail::Temporary(OFFLINE.into()));
+    };
     match r.status().as_u16() {
-        200 | 201 => match r.json::<Value>().ok().and_then(|v| v["id"].as_str().map(String::from)).filter(|i| valid_id(i)) {
+        200 | 201 => match r
+            .json::<Value>()
+            .ok()
+            .and_then(|v| v["id"].as_str().map(String::from))
+            .filter(|i| valid_id(i))
+        {
             Some(id) => Step::Done(id),
             None => Step::Fail(Fail::Temporary("Google’s answer couldn’t be read.".into())),
         },
         308 => {
-            let end = r.headers().get("Range").and_then(|h| h.to_str().ok()).and_then(|h| h.rsplit('-').next()?.parse::<u64>().ok());
+            let end = r
+                .headers()
+                .get("Range")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.rsplit('-').next()?.parse::<u64>().ok());
             Step::At(end.map(|e| e + 1).unwrap_or(0))
         }
         401 => Step::SignIn,
@@ -785,8 +985,12 @@ fn put(session: &str, token: &str, range: String, body: Vec<u8>) -> Step {
 }
 
 fn new_session(token: &str, folder: &str, name: &str, total: u64) -> Result<String, Step> {
-    let url = format!("{}/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id", api());
-    let meta = json!({ "name": format!("{name}.mp4"), "parents": [folder], "mimeType": "video/mp4" });
+    let url = format!(
+        "{}/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id",
+        api()
+    );
+    let meta =
+        json!({ "name": format!("{name}.mp4"), "parents": [folder], "mimeType": "video/mp4" });
     let r = http()
         .map_err(|e| Step::Fail(Fail::Final(e)))?
         .post(url)
@@ -804,7 +1008,9 @@ fn new_session(token: &str, folder: &str, name: &str, total: u64) -> Result<Stri
             .get("Location")
             .and_then(|h| h.to_str().ok())
             .map(String::from)
-            .ok_or(Step::Fail(Fail::Temporary("Google’s answer couldn’t be read.".into()))),
+            .ok_or(Step::Fail(Fail::Temporary(
+                "Google’s answer couldn’t be read.".into(),
+            ))),
         401 => Err(Step::SignIn),
         s => Err(Step::Fail(drive_error(s, &r.text().unwrap_or_default()))),
     }
@@ -824,19 +1030,33 @@ fn pause(attempt: u32, cancel: &AtomicBool) -> bool {
 }
 
 /// Uploads the exported video; continues where an earlier try stopped.
-fn upload(app: &AppHandle, course: &str, tutorial: &str, cancel: &AtomicBool) -> Result<String, String> {
+fn upload(
+    app: &AppHandle,
+    course: &str,
+    tutorial: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     let (t, folder) = with_store(|s| {
-        let folder = s.courses.iter().find(|c| c.id == course).map(|c| c.folder.clone());
+        let folder = s
+            .courses
+            .iter()
+            .find(|c| c.id == course)
+            .map(|c| c.folder.clone());
         find(s, course, tutorial).cloned().zip(folder)
     })
     .ok_or(CANCELLED)?;
-    let mut file = std::fs::File::open(&t.file).map_err(|_| "The exported video no longer exists. Press Retry to export it again.")?;
+    let mut file = std::fs::File::open(&t.file)
+        .map_err(|_| "The exported video no longer exists. Press Retry to export it again.")?;
     let total = file.metadata().map_err(|e| e.to_string())?.len();
     if total == 0 {
         return Err("The exported video is empty.".into());
     }
     // A different file can't continue an earlier upload.
-    let mut session = if t.size == total { t.session.clone() } else { String::new() };
+    let mut session = if t.size == total {
+        t.session.clone()
+    } else {
+        String::new()
+    };
     let remember = |session: &str| {
         change(app, |s| {
             if let Some(t) = find(s, course, tutorial) {
@@ -860,21 +1080,30 @@ fn upload(app: &AppHandle, course: &str, tutorial: &str, cancel: &AtomicBool) ->
                 }
                 Err(f) => Step::Fail(f),
             },
-            Some(tok) if session.is_empty() => match new_session(&tok, &folder.id, &t.name, total) {
-                Ok(s) => {
-                    remember(&s);
-                    session = s;
-                    offset = Some(0);
-                    continue;
+            Some(tok) if session.is_empty() => {
+                match new_session(&tok, &folder.id, &t.name, total) {
+                    Ok(s) => {
+                        remember(&s);
+                        session = s;
+                        offset = Some(0);
+                        continue;
+                    }
+                    Err(step) => step,
                 }
-                Err(step) => step,
-            },
+            }
             Some(tok) => match offset {
                 Some(at) if at < total => {
                     let len = CHUNK.min(total - at);
                     let mut buf = vec![0u8; len as usize];
-                    file.seek(SeekFrom::Start(at)).and_then(|_| file.read_exact(&mut buf)).map_err(|e| format!("Couldn’t read the exported video: {e}"))?;
-                    put(&session, &tok, format!("bytes {at}-{}/{total}", at + len - 1), buf)
+                    file.seek(SeekFrom::Start(at))
+                        .and_then(|_| file.read_exact(&mut buf))
+                        .map_err(|e| format!("Couldn’t read the exported video: {e}"))?;
+                    put(
+                        &session,
+                        &tok,
+                        format!("bytes {at}-{}/{total}", at + len - 1),
+                        buf,
+                    )
                 }
                 _ => put(&session, &tok, format!("bytes */{total}"), Vec::new()),
             },
@@ -963,7 +1192,11 @@ pub fn course_import_client(app: AppHandle, path: String) -> Result<(), String> 
     }
     let text = std::fs::read_to_string(&path).map_err(|_| "That file can’t be opened.")?;
     parse_client(&text)?;
-    write_private(&DIR.get().ok_or("not ready")?.join("google-client.json"), &text).map_err(|e| e.to_string())?;
+    write_private(
+        &DIR.get().ok_or("not ready")?.join("google-client.json"),
+        &text,
+    )
+    .map_err(|e| e.to_string())?;
     *lock(&ACCESS) = None;
     change(&app, |_| ());
     Ok(())
@@ -982,18 +1215,22 @@ fn start_picking() -> Arc<AtomicBool> {
 #[tauri::command]
 pub async fn course_sign_in(app: AppHandle, account: Option<String>) -> Result<String, String> {
     let cancel = start_picking();
-    tauri::async_runtime::spawn_blocking(move || sign_in(&app, account.as_deref().unwrap_or(""), false, &cancel).map(|s| s.account))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        sign_in(&app, account.as_deref().unwrap_or(""), false, &cancel).map(|s| s.account)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Opens Google's folder chooser in the browser and waits for the choice.
 #[tauri::command]
 pub async fn course_pick_folder(app: AppHandle, account: Option<String>) -> Result<Folder, String> {
     let cancel = start_picking();
-    tauri::async_runtime::spawn_blocking(move || pick_folder(&app, account.as_deref().unwrap_or(""), &cancel))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        pick_folder(&app, account.as_deref().unwrap_or(""), &cancel)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1006,19 +1243,31 @@ pub fn course_pick_cancel() {
 /// Creates a course, or changes the one with `id`. Returns its id. Without a
 /// folder, its tutorials stay on this Mac.
 #[tauri::command]
-pub fn course_save(app: AppHandle, id: Option<String>, name: String, folder: Option<Folder>) -> Result<String, String> {
+pub fn course_save(
+    app: AppHandle,
+    id: Option<String>,
+    name: String,
+    folder: Option<Folder>,
+) -> Result<String, String> {
     let name = clean_name(&name, "course")?;
     let folder = folder.unwrap_or_default();
     if !folder.id.is_empty() && (!valid_id(&folder.id) || folder.account.is_empty()) {
         return Err("That Google Drive folder can’t be used. Choose it again.".into());
     }
     change(&app, |s| {
-        if s.courses.iter().any(|c| Some(&c.id) != id.as_ref() && c.name.to_lowercase() == name.to_lowercase()) {
+        if s.courses
+            .iter()
+            .any(|c| Some(&c.id) != id.as_ref() && c.name.to_lowercase() == name.to_lowercase())
+        {
             return Err("You already have a course with this name.".to_string());
         }
         match &id {
             Some(id) => {
-                let c = s.courses.iter_mut().find(|c| &c.id == id).ok_or("That course no longer exists.")?;
+                let c = s
+                    .courses
+                    .iter_mut()
+                    .find(|c| &c.id == id)
+                    .ok_or("That course no longer exists.")?;
                 if c.folder.id != folder.id || c.folder.account != folder.account {
                     // Unfinished uploads start over in the new folder.
                     c.tutorials.iter_mut().for_each(|t| t.session.clear());
@@ -1029,7 +1278,15 @@ pub fn course_save(app: AppHandle, id: Option<String>, name: String, folder: Opt
             }
             None => {
                 let id = new_id();
-                s.courses.insert(0, Course { id: id.clone(), name, folder, tutorials: Vec::new() });
+                s.courses.insert(
+                    0,
+                    Course {
+                        id: id.clone(),
+                        name,
+                        folder,
+                        tutorials: Vec::new(),
+                    },
+                );
                 Ok(id)
             }
         }
@@ -1039,7 +1296,13 @@ pub fn course_save(app: AppHandle, id: Option<String>, name: String, folder: Opt
 /// Removes a course from Cuecast. Videos in Google Drive and on this Mac stay.
 #[tauri::command]
 pub fn course_delete(app: AppHandle, id: String) {
-    let ids = with_store(|s| s.courses.iter().filter(|c| c.id == id).flat_map(|c| c.tutorials.iter().map(|t| t.id.clone())).collect::<Vec<_>>());
+    let ids = with_store(|s| {
+        s.courses
+            .iter()
+            .filter(|c| c.id == id)
+            .flat_map(|c| c.tutorials.iter().map(|t| t.id.clone()))
+            .collect::<Vec<_>>()
+    });
     for t in &ids {
         cancel_job(t);
     }
@@ -1063,9 +1326,19 @@ pub fn course_add_tutorial(app: AppHandle, args: NewTutorial) -> Result<(), Stri
     let source = crate::recording_path(&app, &args.path)?;
     let id = new_id();
     change(&app, |s| {
-        let c = s.courses.iter_mut().find(|c| c.id == args.course).ok_or("That course no longer exists.")?;
-        if c.tutorials.iter().any(|t| t.name.to_lowercase() == name.to_lowercase()) {
-            return Err(format!("“{}” already has a tutorial called “{name}”. Choose another name.", c.name));
+        let c = s
+            .courses
+            .iter_mut()
+            .find(|c| c.id == args.course)
+            .ok_or("That course no longer exists.")?;
+        if c.tutorials
+            .iter()
+            .any(|t| t.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!(
+                "“{}” already has a tutorial called “{name}”. Choose another name.",
+                c.name
+            ));
         }
         c.tutorials.push(Tutorial {
             id: id.clone(),
@@ -1080,7 +1353,11 @@ pub fn course_add_tutorial(app: AppHandle, args: NewTutorial) -> Result<(), Stri
         Ok(())
     })?;
     if let Err(e) = run(&app, &args.course, &id) {
-        change(&app, |s| s.courses.iter_mut().for_each(|c| c.tutorials.retain(|t| t.id != id)));
+        change(&app, |s| {
+            s.courses
+                .iter_mut()
+                .for_each(|c| c.tutorials.retain(|t| t.id != id))
+        });
         return Err(e);
     }
     Ok(())
@@ -1089,11 +1366,16 @@ pub fn course_add_tutorial(app: AppHandle, args: NewTutorial) -> Result<(), Stri
 /// Tries a failed tutorial again, or uploads one that was only saved on this Mac.
 #[tauri::command]
 pub fn course_retry(app: AppHandle, course: String, tutorial: String) -> Result<(), String> {
-    let status = with_store(|s| find(s, &course, &tutorial).map(|t| t.status.clone())).unwrap_or_default();
+    let status =
+        with_store(|s| find(s, &course, &tutorial).map(|t| t.status.clone())).unwrap_or_default();
     match status.as_str() {
         "failed" => {}
         "saved" if with_store(|s| s.courses.iter().any(|c| c.id == course && s.uploads(c))) => {}
-        "saved" => return Err("Sign in with Google and choose a Drive folder for this course first.".into()),
+        "saved" => {
+            return Err(
+                "Sign in with Google and choose a Drive folder for this course first.".into(),
+            )
+        }
         _ => return Ok(()),
     }
     run(&app, &course, &tutorial)
@@ -1119,8 +1401,17 @@ pub fn course_remove_tutorial(app: AppHandle, course: String, tutorial: String) 
 #[tauri::command]
 pub fn course_open(course: String, tutorial: Option<String>) -> Result<(), String> {
     let url = with_store(|s| match &tutorial {
-        Some(t) => find(s, &course, t).map(|t| t.drive_id.clone()).filter(|i| valid_id(i)).map(|i| format!("https://drive.google.com/file/d/{i}/view")),
-        None => s.courses.iter().find(|c| c.id == course).map(|c| c.folder.id.clone()).filter(|i| valid_id(i)).map(|i| format!("https://drive.google.com/drive/folders/{i}")),
+        Some(t) => find(s, &course, t)
+            .map(|t| t.drive_id.clone())
+            .filter(|i| valid_id(i))
+            .map(|i| format!("https://drive.google.com/file/d/{i}/view")),
+        None => s
+            .courses
+            .iter()
+            .find(|c| c.id == course)
+            .map(|c| c.folder.id.clone())
+            .filter(|i| valid_id(i))
+            .map(|i| format!("https://drive.google.com/drive/folders/{i}")),
     })
     .ok_or("That isn’t in Google Drive yet.")?;
     open_browser(&url)
@@ -1129,11 +1420,17 @@ pub fn course_open(course: String, tutorial: Option<String>) -> Result<(), Strin
 /// Shows a tutorial's exported video in Finder.
 #[tauri::command]
 pub fn course_reveal(course: String, tutorial: String) -> Result<(), String> {
-    let file = with_store(|s| find(s, &course, &tutorial).map(|t| t.file.clone())).unwrap_or_default();
+    let file =
+        with_store(|s| find(s, &course, &tutorial).map(|t| t.file.clone())).unwrap_or_default();
     if file.is_empty() || !Path::new(&file).is_file() {
         return Err("The exported video is no longer on this Mac.".into());
     }
-    std::process::Command::new("open").arg("-R").arg(&file).status().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(&file)
+        .status()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Opens one of the setup pages.
@@ -1153,7 +1450,11 @@ pub fn course_open_setup(page: String) -> Result<(), String> {
 pub async fn course_disconnect(app: AppHandle, account: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let busy = with_store(|s| {
-            s.courses.iter().filter(|c| c.folder.account == account).flat_map(|c| c.tutorials.iter().map(|t| t.id.clone())).collect::<Vec<_>>()
+            s.courses
+                .iter()
+                .filter(|c| c.folder.account == account)
+                .flat_map(|c| c.tutorials.iter().map(|t| t.id.clone()))
+                .collect::<Vec<_>>()
         });
         for t in busy {
             cancel_job(&t);
@@ -1176,7 +1477,11 @@ pub async fn course_disconnect(app: AppHandle, account: String) -> Result<(), St
 
 /// Folder that holds the app's settings.
 pub fn settings_dir(app: &AppHandle) -> PathBuf {
-    app.state::<crate::AppState>().settings_path.parent().map(Path::to_path_buf).unwrap_or_default()
+    app.state::<crate::AppState>()
+        .settings_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 /// Debug builds: "pick;NAME;PRESET[;cancel]", "local;NAME;PRESET", "signin", "attach" or "retry" against a stand-in server.
@@ -1188,16 +1493,31 @@ pub fn debug_run(app: AppHandle) {
         let part: Vec<&str> = spec.split(';').collect();
         let r = (|| -> Result<(), String> {
             if part[0] == "signin" {
-                eprintln!("[course] signed in: {}", sign_in(&app, "", false, &AtomicBool::new(false))?.account);
+                eprintln!(
+                    "[course] signed in: {}",
+                    sign_in(&app, "", false, &AtomicBool::new(false))?.account
+                );
                 return Ok(());
             }
             if part[0] == "attach" {
-                let (id, name) = with_store(|s| s.courses.first().map(|c| (c.id.clone(), c.name.clone()))).ok_or("no course")?;
+                let (id, name) =
+                    with_store(|s| s.courses.first().map(|c| (c.id.clone(), c.name.clone())))
+                        .ok_or("no course")?;
                 let folder = pick_folder(&app, "", &AtomicBool::new(false))?;
                 course_save(app.clone(), Some(id), name, Some(folder))?;
             }
             if part[0] == "retry" || part[0] == "attach" {
-                let all = with_store(|s| s.courses.iter().flat_map(|c| c.tutorials.iter().map(|t| (c.id.clone(), t.id.clone())).collect::<Vec<_>>()).collect::<Vec<_>>());
+                let all = with_store(|s| {
+                    s.courses
+                        .iter()
+                        .flat_map(|c| {
+                            c.tutorials
+                                .iter()
+                                .map(|t| (c.id.clone(), t.id.clone()))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                });
                 for (c, t) in all {
                     course_retry(app.clone(), c, t)?;
                 }
@@ -1213,9 +1533,22 @@ pub fn debug_run(app: AppHandle) {
                     course_save(app.clone(), None, "Rust: 1/2".into(), Some(folder))?
                 }
             };
-            let path = crate::list_recordings(app.clone()).first().ok_or("no recording")?.path.clone();
+            let path = crate::list_recordings(app.clone())
+                .first()
+                .ok_or("no recording")?
+                .path
+                .clone();
             for name in part[1].split(',') {
-                course_add_tutorial(app.clone(), NewTutorial { course: course.clone(), name: name.into(), path: path.clone(), preset: part[2].into(), hevc: false })?;
+                course_add_tutorial(
+                    app.clone(),
+                    NewTutorial {
+                        course: course.clone(),
+                        name: name.into(),
+                        path: path.clone(),
+                        preset: part[2].into(),
+                        hevc: false,
+                    },
+                )?;
             }
             if part.get(3) == Some(&"cancel") {
                 std::thread::sleep(Duration::from_secs(3));
@@ -1229,7 +1562,20 @@ pub fn debug_run(app: AppHandle) {
         while lock(&JOBS).as_ref().map(|j| !j.is_empty()).unwrap_or(false) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        with_store(|s| s.courses.iter().flat_map(|c| c.tutorials.iter()).for_each(|t| eprintln!("[course] {} | {} | {} | {}", t.name, t.status, t.error, t.file.rsplit("Exports/").next().unwrap_or(""))));
+        with_store(|s| {
+            s.courses
+                .iter()
+                .flat_map(|c| c.tutorials.iter())
+                .for_each(|t| {
+                    eprintln!(
+                        "[course] {} | {} | {} | {}",
+                        t.name,
+                        t.status,
+                        t.error,
+                        t.file.rsplit("Exports/").next().unwrap_or("")
+                    )
+                })
+        });
         app.exit(0);
     });
 }
@@ -1262,7 +1608,10 @@ mod tests {
 
     #[test]
     fn client_files() {
-        assert!(parse_client(r#"{"installed":{"client_id":"x.apps.googleusercontent.com","client_secret":"s"}}"#).is_ok());
+        assert!(parse_client(
+            r#"{"installed":{"client_id":"x.apps.googleusercontent.com","client_secret":"s"}}"#
+        )
+        .is_ok());
         assert!(parse_client(r#"{"web":{"client_id":"x.apps.googleusercontent.com"}}"#).is_err());
         assert!(parse_client("{}").is_err() && parse_client("no").is_err());
     }

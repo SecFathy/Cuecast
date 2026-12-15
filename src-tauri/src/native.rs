@@ -49,7 +49,9 @@ pub struct OverlayOptions {
 /// Turns a borderless Tauri window into a floating overlay that follows the
 /// user across Spaces and full-screen apps.
 pub fn make_overlay<R: Runtime>(app: &AppHandle<R>, label: &str, opts: OverlayOptions) {
-    let Some(win) = app.get_webview_window(label) else { return };
+    let Some(win) = app.get_webview_window(label) else {
+        return;
+    };
     let _ = on_main(app, move || {
         with_ns_window(&win, |w| {
             if opts.exclude_from_capture {
@@ -153,12 +155,10 @@ pub fn observe_system(on_away: impl Fn(&'static str) + Send + Sync + 'static) {
         ));
         let lock = away("lock");
         let name = NSString::from_str("com.apple.screenIsLocked");
-        std::mem::forget(NSDistributedNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(&name),
-            None,
-            None,
-            &lock,
-        ));
+        std::mem::forget(
+            NSDistributedNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(Some(&name), None, None, &lock),
+        );
     }
 }
 

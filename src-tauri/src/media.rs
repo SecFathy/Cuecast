@@ -19,7 +19,10 @@ use objc2_avf_audio::{
 };
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
-use objc2_core_media::{kCMPersistentTrackID_Invalid, kCMTimeZero, CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMTime, CMTimeRange};
+use objc2_core_media::{
+    kCMPersistentTrackID_Invalid, kCMTimeZero, CMBlockBuffer, CMFormatDescription, CMSampleBuffer,
+    CMTime, CMTimeRange,
+};
 use objc2_foundation::{NSArray, NSCopying, NSDictionary, NSNumber, NSString, NSURL};
 use serde::Serialize;
 
@@ -42,11 +45,12 @@ pub struct Devices {
 fn discover(types: &[&AVCaptureDeviceType], media: Option<&AVMediaType>) -> Vec<Device> {
     unsafe {
         let types = NSArray::from_slice(types);
-        let session = AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
-            &types,
-            media,
-            AVCaptureDevicePosition::Unspecified,
-        );
+        let session =
+            AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
+                &types,
+                media,
+                AVCaptureDevicePosition::Unspecified,
+            );
         session
             .devices()
             .iter()
@@ -73,7 +77,10 @@ pub fn list_devices() -> Devices {
             ],
             AVMediaTypeVideo,
         );
-        Devices { microphones, cameras }
+        Devices {
+            microphones,
+            cameras,
+        }
     }
 }
 
@@ -112,7 +119,11 @@ pub fn request_permission(kind: &str) -> bool {
     match kind {
         "screen" => CGRequestScreenCaptureAccess(),
         "microphone" | "camera" => unsafe {
-            let media = if kind == "camera" { AVMediaTypeVideo } else { AVMediaTypeAudio };
+            let media = if kind == "camera" {
+                AVMediaTypeVideo
+            } else {
+                AVMediaTypeAudio
+            };
             let Some(media) = media else { return false };
             let (tx, rx) = mpsc::channel::<bool>();
             let tx = Mutex::new(Some(tx));
@@ -169,7 +180,9 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
             return Ok(false);
         }
         let video_tracks = asset.tracksWithMediaType(video_type);
-        let video_track = video_tracks.firstObject().ok_or("Recording has no video track")?;
+        let video_track = video_tracks
+            .firstObject()
+            .ok_or("Recording has no video track")?;
 
         let tmp = path.with_extension(format!(
             "mixing.{}",
@@ -177,8 +190,12 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
         ));
         let _ = std::fs::remove_file(&tmp);
 
-        let reader = AVAssetReader::assetReaderWithAsset_error(&asset).map_err(|e| e.localizedDescription().to_string())?;
-        let video_out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&video_track, None);
+        let reader = AVAssetReader::assetReaderWithAsset_error(&asset)
+            .map_err(|e| e.localizedDescription().to_string())?;
+        let video_out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+            &video_track,
+            None,
+        );
         video_out.setAlwaysCopiesSampleData(false);
         reader.addOutput(&video_out);
 
@@ -191,10 +208,11 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
             (AVLinearPCMIsBigEndianKey, num_bool(false)),
             (AVLinearPCMIsNonInterleaved, num_bool(false)),
         ]);
-        let audio_out = AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
-            &audio_tracks,
-            Some(&pcm),
-        );
+        let audio_out =
+            AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
+                &audio_tracks,
+                Some(&pcm),
+            );
         reader.addOutput(&audio_out);
 
         let ftype = if path.extension().and_then(|e| e.to_str()) == Some("mov") {
@@ -210,9 +228,10 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
         let hint: Option<&CMFormatDescription> = fmt_list
             .firstObject()
             .map(|o| &*(Retained::as_ptr(&o) as *const CMFormatDescription));
-        let video_in = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings_sourceFormatHint(
-            video_type, None, hint,
-        );
+        let video_in =
+            AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings_sourceFormatHint(
+                video_type, None, hint,
+            );
         video_in.setTransform(video_track.preferredTransform());
         video_in.setExpectsMediaDataInRealTime(false);
         writer.addInput(&video_in);
@@ -223,7 +242,10 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
             (AVNumberOfChannelsKey, num_u32(2)),
             (AVEncoderBitRateKey, num_u32(192_000)),
         ]);
-        let audio_in = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(audio_type, Some(&aac));
+        let audio_in = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+            audio_type,
+            Some(&aac),
+        );
         audio_in.setExpectsMediaDataInRealTime(false);
         writer.addInput(&audio_in);
 
@@ -309,11 +331,18 @@ fn best_match(a: &[f32], tpl: &[f32]) -> (usize, f32, f32) {
             yy += tpl[i] * tpl[i];
             i += step;
         }
-        if xx <= 0.0 || yy <= 0.0 { 0.0 } else { xy / (xx * yy).sqrt() }
+        if xx <= 0.0 || yy <= 0.0 {
+            0.0
+        } else {
+            xy / (xx * yy).sqrt()
+        }
     };
     let last = a.len() - len;
     let coarse: Vec<(usize, f32)> = (0..=last).step_by(4).map(|p| (p, ncc(p, 4))).collect();
-    let mut best = coarse.iter().cloned().fold((0usize, -1f32), |b, c| if c.1 > b.1 { c } else { b });
+    let mut best = coarse
+        .iter()
+        .cloned()
+        .fold((0usize, -1f32), |b, c| if c.1 > b.1 { c } else { b });
     let (lo, hi) = (best.0.saturating_sub(8), (best.0 + 8).min(last));
     for p in lo..=hi {
         let c = ncc(p, 1);
@@ -331,7 +360,11 @@ fn best_match(a: &[f32], tpl: &[f32]) -> (usize, f32, f32) {
 }
 
 fn energy(x: &[f32]) -> f32 {
-    if x.is_empty() { 0.0 } else { x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 }
+    if x.is_empty() {
+        0.0
+    } else {
+        x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32
+    }
 }
 
 /// A separately recorded audio file placed on a movie's timeline: the file's
@@ -351,10 +384,18 @@ pub fn align_side(video: &Path, side: &crate::sideaudio::Side) -> Result<Vec<Pla
     // Where each side file's t=0 lands on the movie's timeline (clock estimate).
     let mut placed: Vec<Placed> = Vec::new();
     if let Some(t) = &side.system {
-        placed.push(Placed { kind: Source::System, path: t.path.clone(), offset: t.origin - origin });
+        placed.push(Placed {
+            kind: Source::System,
+            path: t.path.clone(),
+            offset: t.origin - origin,
+        });
     }
     if let Some(t) = &side.mic {
-        placed.push(Placed { kind: Source::Mic, path: t.path.clone(), offset: t.origin - origin });
+        placed.push(Placed {
+            kind: Source::Mic,
+            path: t.path.clone(),
+            offset: t.origin - origin,
+        });
     }
     if placed.is_empty() {
         return Err("no side audio".into());
@@ -378,7 +419,9 @@ pub fn align_side(video: &Path, side: &crate::sideaudio::Side) -> Result<Vec<Pla
         }
         let mut refined = None;
         'spots: for t0 in spots {
-            let Some((_, movie)) = read_pcm(video, 0.0, t0 + 1.5) else { break };
+            let Some((_, movie)) = read_pcm(video, 0.0, t0 + 1.5) else {
+                break;
+            };
             let v = &movie[at(t0).min(movie.len())..];
             if energy(v) < 1e-7 || v.len() < at(0.5) {
                 continue;
@@ -390,7 +433,9 @@ pub fn align_side(video: &Path, side: &crate::sideaudio::Side) -> Result<Vec<Pla
                 if pl.kind == Source::Mic && side.mic_own {
                     continue; // not in the movie, so it can't be matched against it
                 }
-                let Some((_, src)) = read_pcm(&pl.path, 0.0, (t0 - off + 1.8).max(0.0)) else { continue };
+                let Some((_, src)) = read_pcm(&pl.path, 0.0, (t0 - off + 1.8).max(0.0)) else {
+                    continue;
+                };
                 let a = &src[at(lo).min(src.len())..];
                 let e = energy(a);
                 let (p, score, runner) = best_match(a, v);
@@ -405,7 +450,10 @@ pub fn align_side(video: &Path, side: &crate::sideaudio::Side) -> Result<Vec<Pla
             }
             if let Some((corr, score, _)) = best {
                 if corr.abs() < 0.3 {
-                    log::info!("side audio aligned at {t0:.1}s: {:+.1} ms (match {score:.2})", corr * 1000.0);
+                    log::info!(
+                        "side audio aligned at {t0:.1}s: {:+.1} ms (match {score:.2})",
+                        corr * 1000.0
+                    );
                     refined = Some(corr);
                     break 'spots;
                 }
@@ -439,9 +487,14 @@ unsafe fn place_audio(
 ) -> Result<(), String> {
     let audio_type = AVMediaTypeAudio.ok_or("no audio type")?;
     let a = AVURLAsset::URLAssetWithURL_options(&file_url(path), None);
-    let Some(src) = a.tracksWithMediaType(audio_type).firstObject() else { return Ok(()) };
+    let Some(src) = a.tracksWithMediaType(audio_type).firstObject() else {
+        return Ok(());
+    };
     let tr = src.timeRange();
-    let (s0, s1) = (tr.start.seconds(), tr.start.seconds() + tr.duration.seconds());
+    let (s0, s1) = (
+        tr.start.seconds(),
+        tr.start.seconds() + tr.duration.seconds(),
+    );
     let from = s0.max(-offset);
     let to = s1.min(span - offset);
     if to - from < 0.02 {
@@ -451,7 +504,10 @@ unsafe fn place_audio(
         start: CMTime::new((from * SR).round() as i64, SR as i32),
         duration: CMTime::new(((to - from) * SR).round() as i64, SR as i32),
     };
-    let at = CMTime::new(((base + from + offset).max(0.0) * SR).round() as i64, SR as i32);
+    let at = CMTime::new(
+        ((base + from + offset).max(0.0) * SR).round() as i64,
+        SR as i32,
+    );
     track
         .insertTimeRange_ofTrack_atTime_error(range, &src, at)
         .map_err(|e| e.localizedDescription().to_string())
@@ -493,7 +549,10 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         let asset = AVURLAsset::URLAssetWithURL_options(&file_url(job.video), None);
         let audio_type = AVMediaTypeAudio.ok_or("no audio type")?;
         let video_type = AVMediaTypeVideo.ok_or("no video type")?;
-        let video_track = asset.tracksWithMediaType(video_type).firstObject().ok_or("The recording has no video")?;
+        let video_track = asset
+            .tracksWithMediaType(video_type)
+            .firstObject()
+            .ok_or("The recording has no video")?;
         let vdur = asset.duration().seconds().max(0.001);
         let _ = std::fs::remove_file(&job.tmp);
 
@@ -503,7 +562,8 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
             AVFileTypeMPEG4
         }
         .ok_or("file type")?;
-        let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&file_url(&job.tmp), ftype).map_err(err)?;
+        let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&file_url(&job.tmp), ftype)
+            .map_err(err)?;
         if job.for_sharing {
             writer.setShouldOptimizeForNetworkUse(true);
         }
@@ -512,7 +572,10 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         let vreader = AVAssetReader::assetReaderWithAsset_error(&asset).map_err(err)?;
         let (video_out, video_in) = match &job.encoding {
             None => {
-                let out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&video_track, None);
+                let out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                    &video_track,
+                    None,
+                );
                 let fmt_list = video_track.formatDescriptions();
                 let hint: Option<&CMFormatDescription> = fmt_list
                     .firstObject()
@@ -525,31 +588,56 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                     Some(objc2_foundation::ns_string!("PixelFormatType")),
                     num_u32(u32::from_be_bytes(*b"420v")),
                 )]);
-                let out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(&video_track, Some(&decode));
+                let out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                    &video_track,
+                    Some(&decode),
+                );
                 let fps = video_track.nominalFrameRate().max(1.0) as f64;
                 let mut props = vec![
                     (AVVideoAverageBitRateKey, num_u32(enc.bitrate)),
                     (AVVideoMaxKeyFrameIntervalDurationKey, num_f64(2.0)),
-                    (Some(objc2_foundation::ns_string!("ExpectedFrameRate")), num_f64(fps.min(60.0))),
+                    (
+                        Some(objc2_foundation::ns_string!("ExpectedFrameRate")),
+                        num_f64(fps.min(60.0)),
+                    ),
                 ];
                 if !enc.hevc {
                     if let Some(level) = AVVideoProfileLevelH264HighAutoLevel {
-                        props.push((AVVideoProfileLevelKey, Retained::into_super(Retained::into_super(level.copy()))));
+                        props.push((
+                            AVVideoProfileLevelKey,
+                            Retained::into_super(Retained::into_super(level.copy())),
+                        ));
                     }
                 }
                 let props = settings_dict(&props);
-                let codec = if enc.hevc { AVVideoCodecTypeHEVC } else { AVVideoCodecTypeH264 }.ok_or("codec")?;
+                let codec = if enc.hevc {
+                    AVVideoCodecTypeHEVC
+                } else {
+                    AVVideoCodecTypeH264
+                }
+                .ok_or("codec")?;
                 let settings = settings_dict(&[
-                    (AVVideoCodecKey, Retained::into_super(Retained::into_super(codec.copy()))),
+                    (
+                        AVVideoCodecKey,
+                        Retained::into_super(Retained::into_super(codec.copy())),
+                    ),
                     (AVVideoWidthKey, num_u32(enc.width as u32)),
                     (AVVideoHeightKey, num_u32(enc.height as u32)),
                     (
                         AVVideoScalingModeKey,
-                        Retained::into_super(Retained::into_super(AVVideoScalingModeResizeAspect.ok_or("scaling")?.copy())),
+                        Retained::into_super(Retained::into_super(
+                            AVVideoScalingModeResizeAspect.ok_or("scaling")?.copy(),
+                        )),
                     ),
-                    (AVVideoCompressionPropertiesKey, Retained::into_super(Retained::into_super(props))),
+                    (
+                        AVVideoCompressionPropertiesKey,
+                        Retained::into_super(Retained::into_super(props)),
+                    ),
                 ]);
-                let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(video_type, Some(&settings));
+                let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+                    video_type,
+                    Some(&settings),
+                );
                 (out, input)
             }
         };
@@ -575,11 +663,16 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                         continue;
                     }
                     let ct = comp
-                        .addMutableTrackWithMediaType_preferredTrackID(audio_type, kCMPersistentTrackID_Invalid)
+                        .addMutableTrackWithMediaType_preferredTrackID(
+                            audio_type,
+                            kCMPersistentTrackID_Invalid,
+                        )
                         .ok_or("Could not create audio track")?;
                     place_audio(&ct, path, *offset, 0.0, vdur)?;
                     // AVAudioMix volume is 0…1; louder than 100 % is applied as a master gain.
-                    let p = AVMutableAudioMixInputParameters::audioMixInputParametersWithTrack(Some(&ct));
+                    let p = AVMutableAudioMixInputParameters::audioMixInputParametersWithTrack(
+                        Some(&ct),
+                    );
                     p.setVolume_atTime((gain / master_gain) as f32, kCMTimeZero);
                     mix_params.push(Retained::into_super(p));
                 }
@@ -600,7 +693,11 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                 (AVLinearPCMIsBigEndianKey, num_bool(false)),
                 (AVLinearPCMIsNonInterleaved, num_bool(false)),
             ]);
-            let out = AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(&audio_tracks, Some(&pcm));
+            let out =
+                AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
+                    &audio_tracks,
+                    Some(&pcm),
+                );
             if !mix_params.is_empty() {
                 let mix = AVMutableAudioMix::audioMix();
                 mix.setInputParameters(&NSArray::from_retained_slice(&mix_params));
@@ -613,7 +710,10 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                 (AVNumberOfChannelsKey, num_u32(2)),
                 (AVEncoderBitRateKey, num_u32(job.audio_bitrate)),
             ]);
-            let audio_in = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(audio_type, Some(&aac));
+            let audio_in = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+                audio_type,
+                Some(&aac),
+            );
             audio_in.setExpectsMediaDataInRealTime(false);
             writer.addInput(&audio_in);
             audio = Some((out, audio_in));
@@ -623,7 +723,10 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
             return Err("Could not read the recording".into());
         }
         if !writer.startWriting() {
-            return Err(writer.error().map(|e| e.localizedDescription().to_string()).unwrap_or("Could not write the video".into()));
+            return Err(writer
+                .error()
+                .map(|e| e.localizedDescription().to_string())
+                .unwrap_or("Could not write the video".into()));
         }
         writer.startSessionAtSourceTime(kCMTimeZero);
 
@@ -633,18 +736,27 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                     reader: Retained<AVAssetReader>,
                     gain: f32,
                     track_time: Option<std::sync::Arc<AtomicU64>>| {
-            let (out, input, writer, reader) = (SendBox(out), SendBox(input), SendBox(writer.clone()), SendBox(reader));
+            let (out, input, writer, reader) = (
+                SendBox(out),
+                SendBox(input),
+                SendBox(writer.clone()),
+                SendBox(reader),
+            );
             std::thread::spawn(move || {
                 let (out, input, writer, reader) = (out, input, writer, reader);
                 let alive = || {
-                    writer.0.status() == AVAssetWriterStatus::Writing && reader.0.status() == AVAssetReaderStatus::Reading
+                    writer.0.status() == AVAssetWriterStatus::Writing
+                        && reader.0.status() == AVAssetReaderStatus::Reading
                 };
                 'samples: while let Some(buf) = out.0.copyNextSampleBuffer() {
                     if gain != 1.0 {
                         amplify(&buf, gain);
                     }
                     if let Some(t) = &track_time {
-                        t.store(buf.presentation_time_stamp().seconds().to_bits(), Ordering::Relaxed);
+                        t.store(
+                            buf.presentation_time_stamp().seconds().to_bits(),
+                            Ordering::Relaxed,
+                        );
                     }
                     while !input.0.isReadyForMoreMediaData() {
                         if !alive() {
@@ -660,8 +772,22 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                 input.0.markAsFinished();
             })
         };
-        let t1 = pump(video_out.into_super(), video_in, vreader.clone(), 1.0, Some(done_at.clone()));
-        let t2 = audio.map(|(out, input)| pump(Retained::into_super(out), input, areader.clone(), master_gain as f32, None));
+        let t1 = pump(
+            video_out.into_super(),
+            video_in,
+            vreader.clone(),
+            1.0,
+            Some(done_at.clone()),
+        );
+        let t2 = audio.map(|(out, input)| {
+            pump(
+                Retained::into_super(out),
+                input,
+                areader.clone(),
+                master_gain as f32,
+                None,
+            )
+        });
         let mut cancelled = false;
         while !t1.is_finished() || t2.as_ref().map(|t| !t.is_finished()).unwrap_or(false) {
             if job.cancel.load(Ordering::SeqCst) && !cancelled {
@@ -669,7 +795,9 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                 vreader.cancelReading();
                 areader.cancelReading();
             }
-            (job.progress)((f64::from_bits(done_at.load(Ordering::Relaxed)) / vdur).clamp(0.0, 0.99));
+            (job.progress)(
+                (f64::from_bits(done_at.load(Ordering::Relaxed)) / vdur).clamp(0.0, 0.99),
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = t1.join();
@@ -695,7 +823,10 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         }
         if writer.status() != AVAssetWriterStatus::Completed {
             let _ = std::fs::remove_file(&job.tmp);
-            let msg = writer.error().map(|e| e.localizedDescription().to_string()).unwrap_or_else(|| "unknown".into());
+            let msg = writer
+                .error()
+                .map(|e| e.localizedDescription().to_string())
+                .unwrap_or_else(|| "unknown".into());
             return Err(format!("Saving the video failed: {msg}"));
         }
         (job.progress)(1.0);
@@ -706,13 +837,31 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
 /// Replaces the audio of the movie `video` with its separately recorded system
 /// audio and microphone, mixed at `system_gain` / `mic_gain` (1.0 = 100 %).
 /// The video is copied untouched.
-pub fn remix_audio(video: &Path, placed: &[Placed], system_gain: f64, mic_gain: f64) -> Result<(), String> {
+pub fn remix_audio(
+    video: &Path,
+    placed: &[Placed],
+    system_gain: f64,
+    mic_gain: f64,
+) -> Result<(), String> {
     use crate::sideaudio::Source;
     let stems: Stems = placed
         .iter()
-        .map(|p| (p.path.clone(), p.offset, if p.kind == Source::System { system_gain } else { mic_gain }))
+        .map(|p| {
+            (
+                p.path.clone(),
+                p.offset,
+                if p.kind == Source::System {
+                    system_gain
+                } else {
+                    mic_gain
+                },
+            )
+        })
         .collect();
-    let tmp = video.with_extension(format!("mixing.{}", video.extension().and_then(|e| e.to_str()).unwrap_or("mp4")));
+    let tmp = video.with_extension(format!(
+        "mixing.{}",
+        video.extension().and_then(|e| e.to_str()).unwrap_or("mp4")
+    ));
     let cancel = std::sync::atomic::AtomicBool::new(false);
     convert(&Conversion {
         video,
@@ -751,11 +900,17 @@ pub fn join_stem(parts: &[(Option<(PathBuf, f64)>, f64)], out: &Path) -> Result<
         let total = CMTime::new((base * SR).round() as i64, SR as i32);
         let tmp = out.with_extension("joining.m4a");
         let _ = std::fs::remove_file(&tmp);
-        let export = AVAssetExportSession::exportSessionWithAsset_presetName(&comp, AVAssetExportPresetAppleM4A)
-            .ok_or("Could not create export session")?;
+        let export = AVAssetExportSession::exportSessionWithAsset_presetName(
+            &comp,
+            AVAssetExportPresetAppleM4A,
+        )
+        .ok_or("Could not create export session")?;
         export.setOutputURL(Some(&file_url(&tmp)));
         export.setOutputFileType(AVFileTypeAppleM4A);
-        export.setTimeRange(CMTimeRange { start: kCMTimeZero, duration: total });
+        export.setTimeRange(CMTimeRange {
+            start: kCMTimeZero,
+            duration: total,
+        });
         let (tx, rx) = mpsc::channel::<()>();
         let tx = Mutex::new(Some(tx));
         let block = RcBlock::new(move || {
@@ -770,7 +925,10 @@ pub fn join_stem(parts: &[(Option<(PathBuf, f64)>, f64)], out: &Path) -> Result<
         }
         if export.status() != AVAssetExportSessionStatus::Completed {
             let _ = std::fs::remove_file(&tmp);
-            let msg = export.error().map(|e| e.localizedDescription().to_string()).unwrap_or_else(|| "unknown".into());
+            let msg = export
+                .error()
+                .map(|e| e.localizedDescription().to_string())
+                .unwrap_or_else(|| "unknown".into());
             return Err(format!("Saving the separate audio failed: {msg}"));
         }
         std::fs::rename(&tmp, out).map_err(|e| e.to_string())
@@ -779,17 +937,25 @@ pub fn join_stem(parts: &[(Option<(PathBuf, f64)>, f64)], out: &Path) -> Result<
 
 /// Multiplies 16-bit PCM samples in place, with a soft limiter instead of hard clipping.
 unsafe fn amplify(buf: &CMSampleBuffer, gain: f32) {
-    let Some(block) = buf.data_buffer() else { return };
+    let Some(block) = buf.data_buffer() else {
+        return;
+    };
     let len = block.data_length();
     let mut bytes = vec![0u8; len];
-    let Some(ptr) = std::ptr::NonNull::new(bytes.as_mut_ptr().cast()) else { return };
+    let Some(ptr) = std::ptr::NonNull::new(bytes.as_mut_ptr().cast()) else {
+        return;
+    };
     if block.copy_data_bytes(0, len, ptr) != 0 {
         return;
     }
     for s in bytes.chunks_exact_mut(2) {
         let x = i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0 * gain;
         // Linear up to 0.8, then eases smoothly toward full scale.
-        let y = if x.abs() <= 0.8 { x } else { x.signum() * (0.8 + 0.2 * ((x.abs() - 0.8) / 0.2).tanh()) };
+        let y = if x.abs() <= 0.8 {
+            x
+        } else {
+            x.signum() * (0.8 + 0.2 * ((x.abs() - 0.8) / 0.2).tanh())
+        };
         s.copy_from_slice(&((y * 32767.0) as i16).to_le_bytes());
     }
     let _ = CMBlockBuffer::replace_data_bytes(ptr, &block, 0, len);
@@ -798,7 +964,10 @@ unsafe fn amplify(buf: &CMSampleBuffer, gain: f32) {
 /// Seconds of playable video in `path` (0 if missing, empty or unreadable,
 /// e.g. a movie whose index was never written because the app was killed).
 pub fn playable_seconds(path: &Path) -> f64 {
-    if !std::fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false) {
+    if !std::fs::metadata(path)
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+    {
         return 0.0;
     }
     unsafe {
@@ -807,7 +976,11 @@ pub fn playable_seconds(path: &Path) -> f64 {
             .map(|vt| asset.tracksWithMediaType(vt).count() > 0)
             .unwrap_or(false);
         let d = asset.duration().seconds();
-        if has_video && d.is_finite() && d > 0.0 { d } else { 0.0 }
+        if has_video && d.is_finite() && d > 0.0 {
+            d
+        } else {
+            0.0
+        }
     }
 }
 
@@ -850,10 +1023,16 @@ unsafe fn read_pcm(path: &Path, start: f64, dur: f64) -> Option<(f64, Vec<f32>)>
         (AVLinearPCMIsBigEndianKey, num_bool(false)),
         (AVLinearPCMIsNonInterleaved, num_bool(false)),
     ]);
-    let out = AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(&tracks, Some(&pcm));
+    let out = AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
+        &tracks,
+        Some(&pcm),
+    );
     reader.addOutput(&out);
     if !reader.startReading() {
-        log::info!("seam: reader failed: {:?}", reader.error().map(|e| e.localizedDescription().to_string()));
+        log::info!(
+            "seam: reader failed: {:?}",
+            reader.error().map(|e| e.localizedDescription().to_string())
+        );
         return None;
     }
     let mut first: Option<f64> = None;
@@ -862,7 +1041,9 @@ unsafe fn read_pcm(path: &Path, start: f64, dur: f64) -> Option<(f64, Vec<f32>)>
         if first.is_none() {
             first = Some(buf.presentation_time_stamp().seconds());
         }
-        let Some(block) = buf.data_buffer() else { continue };
+        let Some(block) = buf.data_buffer() else {
+            continue;
+        };
         let len = block.data_length();
         let mut bytes = vec![0u8; len];
         if block.copy_data_bytes(0, len, std::ptr::NonNull::new(bytes.as_mut_ptr().cast())?) != 0 {
@@ -874,7 +1055,11 @@ unsafe fn read_pcm(path: &Path, start: f64, dur: f64) -> Option<(f64, Vec<f32>)>
             samples.push((l + r) / 65536.0);
         }
     }
-    log::debug!("seam: read {} samples from {:.3}", samples.len(), first.unwrap_or(-1.0));
+    log::debug!(
+        "seam: read {} samples from {:.3}",
+        samples.len(),
+        first.unwrap_or(-1.0)
+    );
     Some((first?, samples))
 }
 
@@ -919,7 +1104,11 @@ pub fn refine_cut(old: &Path, new: &Path, estimate: f64) -> Option<f64> {
                 yy += y * y;
                 i += step;
             }
-            if xx <= 0.0 || yy <= 0.0 { 0.0 } else { xy / (xx * yy).sqrt() }
+            if xx <= 0.0 || yy <= 0.0 {
+                0.0
+            } else {
+                xy / (xx * yy).sqrt()
+            }
         };
         let last = a.len() - len;
         let mut best = (0usize, -1f32);
@@ -956,9 +1145,18 @@ pub fn refine_cut(old: &Path, new: &Path, estimate: f64) -> Option<f64> {
 /// the next segment overlaps it.
 /// Joins the segments into `out`. Returns, for each segment used (by index),
 /// how long it lasts in the joined movie.
-pub fn finalize_segments_cut(segments: &[PathBuf], cuts: &[Option<f64>], out: &Path) -> Result<Vec<(usize, f64)>, String> {
-    let indexed: Vec<usize> = (0..segments.len()).filter(|&i| usable(&segments[i])).collect();
-    let pairs: Vec<(&PathBuf, Option<f64>)> = indexed.iter().map(|&i| (&segments[i], cuts.get(i).copied().flatten())).collect();
+pub fn finalize_segments_cut(
+    segments: &[PathBuf],
+    cuts: &[Option<f64>],
+    out: &Path,
+) -> Result<Vec<(usize, f64)>, String> {
+    let indexed: Vec<usize> = (0..segments.len())
+        .filter(|&i| usable(&segments[i]))
+        .collect();
+    let pairs: Vec<(&PathBuf, Option<f64>)> = indexed
+        .iter()
+        .map(|&i| (&segments[i], cuts.get(i).copied().flatten()))
+        .collect();
     // Make overlap cuts sample-accurate using the audio both chunks share.
     let mut pairs = pairs;
     for i in 0..pairs.len().saturating_sub(1) {
@@ -983,7 +1181,11 @@ pub fn finalize_segments_cut(segments: &[PathBuf], cuts: &[Option<f64>], out: &P
         1 => {
             std::fs::rename(parts[0], out).map_err(|e| e.to_string())?;
             cleanup();
-            return Ok(vec![(indexed[0], unsafe { AVURLAsset::URLAssetWithURL_options(&file_url(out), None).duration().seconds() })]);
+            return Ok(vec![(indexed[0], unsafe {
+                AVURLAsset::URLAssetWithURL_options(&file_url(out), None)
+                    .duration()
+                    .seconds()
+            })]);
         }
         _ => {}
     }
@@ -1004,8 +1206,16 @@ pub fn finalize_segments_cut(segments: &[PathBuf], cuts: &[Option<f64>], out: &P
 /// Saves each playable segment as its own visible file: `out`, `out (part 2)`, …
 /// Unplayable segments are removed.
 pub fn keep_parts(segments: &[PathBuf], out: &Path) {
-    let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("Cuecast").to_string();
-    let ext = out.extension().and_then(|s| s.to_str()).unwrap_or("mp4").to_string();
+    let stem = out
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Cuecast")
+        .to_string();
+    let ext = out
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mp4")
+        .to_string();
     let mut n = 0;
     for p in segments {
         if !usable(p) {
@@ -1013,7 +1223,11 @@ pub fn keep_parts(segments: &[PathBuf], out: &Path) {
             continue;
         }
         n += 1;
-        let dest = if n == 1 { out.to_path_buf() } else { out.with_file_name(format!("{stem} (part {n}).{ext}")) };
+        let dest = if n == 1 {
+            out.to_path_buf()
+        } else {
+            out.with_file_name(format!("{stem} (part {n}).{ext}"))
+        };
         if std::fs::rename(p, &dest).is_ok() {
             make_visible(&dest);
         }
@@ -1021,7 +1235,10 @@ pub fn keep_parts(segments: &[PathBuf], out: &Path) {
 }
 
 /// Returns (index in `parts`, seconds it lasts in the joined movie).
-unsafe fn concat(parts: &[(&PathBuf, Option<f64>)], out: &Path) -> Result<Vec<(usize, f64)>, String> {
+unsafe fn concat(
+    parts: &[(&PathBuf, Option<f64>)],
+    out: &Path,
+) -> Result<Vec<(usize, f64)>, String> {
     let mut spans = Vec::new();
     let video_type = AVMediaTypeVideo.ok_or("no video type")?;
     let audio_type = AVMediaTypeAudio.ok_or("no audio type")?;
@@ -1039,7 +1256,10 @@ unsafe fn concat(parts: &[(&PathBuf, Option<f64>)], out: &Path) -> Result<Vec<(u
         if end.seconds() <= limit.seconds() {
             Some(tr)
         } else if tr.start.seconds() < limit.seconds() {
-            Some(CMTimeRange { start: tr.start, duration: limit.subtract(tr.start) })
+            Some(CMTimeRange {
+                start: tr.start,
+                duration: limit.subtract(tr.start),
+            })
         } else {
             None
         }
@@ -1064,13 +1284,20 @@ unsafe fn concat(parts: &[(&PathBuf, Option<f64>)], out: &Path) -> Result<Vec<(u
                 // The next chunk's first AAC packet (encoder priming) is dropped by the
                 // passthrough export, so this chunk keeps one packet more to cover it.
                 let snapped = origin + ((c - origin) / PACKET).round() * PACKET + PACKET;
-                let c = if snapped > 0.0 && snapped < dur.seconds() { snapped } else { *c };
+                let c = if snapped > 0.0 && snapped < dur.seconds() {
+                    snapped
+                } else {
+                    *c
+                };
                 dur = CMTime::new((c * 48_000.0).round() as i64, 48_000);
             }
         }
         spans.push((k, dur.seconds()));
         if let Some(vt) = asset.tracksWithMediaType(video_type).firstObject() {
-            let Some(tr) = clip(vt.timeRange(), dur) else { cursor = cursor.add(dur); continue };
+            let Some(tr) = clip(vt.timeRange(), dur) else {
+                cursor = cursor.add(dur);
+                continue;
+            };
             vtrack
                 .insertTimeRange_ofTrack_atTime_error(tr, &vt, cursor.add(tr.start))
                 .map_err(err)?;
@@ -1081,21 +1308,38 @@ unsafe fn concat(parts: &[(&PathBuf, Option<f64>)], out: &Path) -> Result<Vec<(u
             let gap = dur.subtract(end);
             let frame = CMTime::new(1, 60);
             if gap.seconds() > 0.03 && tr.duration.seconds() > frame.seconds() {
-                let last = CMTimeRange { start: end.subtract(frame), duration: frame };
+                let last = CMTimeRange {
+                    start: end.subtract(frame),
+                    duration: frame,
+                };
                 let at = cursor.add(end);
-                if vtrack.insertTimeRange_ofTrack_atTime_error(last, &vt, at).is_ok() {
-                    vtrack.scaleTimeRange_toDuration(CMTimeRange { start: at, duration: frame }, gap);
+                if vtrack
+                    .insertTimeRange_ofTrack_atTime_error(last, &vt, at)
+                    .is_ok()
+                {
+                    vtrack.scaleTimeRange_toDuration(
+                        CMTimeRange {
+                            start: at,
+                            duration: frame,
+                        },
+                        gap,
+                    );
                 }
             }
         }
         for (i, at) in asset.tracksWithMediaType(audio_type).iter().enumerate() {
             if atracks.len() <= i {
                 let t = comp
-                    .addMutableTrackWithMediaType_preferredTrackID(audio_type, kCMPersistentTrackID_Invalid)
+                    .addMutableTrackWithMediaType_preferredTrackID(
+                        audio_type,
+                        kCMPersistentTrackID_Invalid,
+                    )
                     .ok_or("Could not create audio track")?;
                 atracks.push(t);
             }
-            let Some(tr) = clip(at.timeRange(), dur) else { continue };
+            let Some(tr) = clip(at.timeRange(), dur) else {
+                continue;
+            };
             atracks[i]
                 .insertTimeRange_ofTrack_atTime_error(tr, &at, cursor.add(tr.start))
                 .map_err(err)?;
@@ -1108,8 +1352,11 @@ unsafe fn concat(parts: &[(&PathBuf, Option<f64>)], out: &Path) -> Result<Vec<(u
         out.extension().and_then(|e| e.to_str()).unwrap_or("mp4")
     ));
     let _ = std::fs::remove_file(&tmp);
-    let export = AVAssetExportSession::exportSessionWithAsset_presetName(&comp, AVAssetExportPresetPassthrough)
-        .ok_or("Could not create export session")?;
+    let export = AVAssetExportSession::exportSessionWithAsset_presetName(
+        &comp,
+        AVAssetExportPresetPassthrough,
+    )
+    .ok_or("Could not create export session")?;
     export.setOutputURL(Some(&file_url(&tmp)));
     let ftype = if out.extension().and_then(|e| e.to_str()) == Some("mov") {
         AVFileTypeQuickTimeMovie
@@ -1132,7 +1379,10 @@ unsafe fn concat(parts: &[(&PathBuf, Option<f64>)], out: &Path) -> Result<Vec<(u
     }
     if export.status() != AVAssetExportSessionStatus::Completed {
         let _ = std::fs::remove_file(&tmp);
-        let msg = export.error().map(|e| e.localizedDescription().to_string()).unwrap_or_else(|| "unknown".into());
+        let msg = export
+            .error()
+            .map(|e| e.localizedDescription().to_string())
+            .unwrap_or_else(|| "unknown".into());
         return Err(format!("Joining segments failed: {msg}"));
     }
     std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
@@ -1162,13 +1412,20 @@ pub fn video_meta(path: &Path) -> VideoMeta {
         let gen = AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset);
         gen.setAppliesPreferredTrackTransform(true);
         gen.setMaximumSize(CGSize::new(480.0, 300.0));
-        let at = if duration > 1.5 { CMTime::new(1, 1) } else { kCMTimeZero };
+        let at = if duration > 1.5 {
+            CMTime::new(1, 1)
+        } else {
+            kCMTimeZero
+        };
         let thumbnail = gen
             .copyCGImageAtTime_actualTime_error(at, std::ptr::null_mut())
             .ok()
             .and_then(|img| {
                 let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &img);
-                rep.representationUsingType_properties(NSBitmapImageFileType::JPEG, &NSDictionary::new())
+                rep.representationUsingType_properties(
+                    NSBitmapImageFileType::JPEG,
+                    &NSDictionary::new(),
+                )
             })
             .map(|data| {
                 format!(
@@ -1191,24 +1448,65 @@ mod export_tests {
     /// CUECAST_TEST_PROJECT=<.cuecast dir> CUECAST_TEST_OUT=<dir> cargo test export_smoke -- --nocapture
     #[test]
     fn export_smoke() {
-        let (Ok(proj), Ok(out)) = (std::env::var("CUECAST_TEST_PROJECT"), std::env::var("CUECAST_TEST_OUT")) else { return };
+        let (Ok(proj), Ok(out)) = (
+            std::env::var("CUECAST_TEST_PROJECT"),
+            std::env::var("CUECAST_TEST_OUT"),
+        ) else {
+            return;
+        };
         let proj = PathBuf::from(proj);
         let video = proj.join("recording.mp4");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let cases: Vec<(&str, Option<VideoEncoding>, Option<Stems>)> = vec![
-            ("high_h264", Some(VideoEncoding { hevc: false, width: 1920, height: 1080, bitrate: 8_000_000 }), None),
-            ("low_hevc", Some(VideoEncoding { hevc: true, width: 960, height: 540, bitrate: 1_000_000 }), None),
-            ("medium_mic50", Some(VideoEncoding { hevc: false, width: 1280, height: 720, bitrate: 4_000_000 }),
-                Some(vec![(proj.join("microphone.m4a"), 0.0, 0.5)])),
-            ("original_mic200", None, Some(vec![(proj.join("microphone.m4a"), 0.0, 2.0)])),
+            (
+                "high_h264",
+                Some(VideoEncoding {
+                    hevc: false,
+                    width: 1920,
+                    height: 1080,
+                    bitrate: 8_000_000,
+                }),
+                None,
+            ),
+            (
+                "low_hevc",
+                Some(VideoEncoding {
+                    hevc: true,
+                    width: 960,
+                    height: 540,
+                    bitrate: 1_000_000,
+                }),
+                None,
+            ),
+            (
+                "medium_mic50",
+                Some(VideoEncoding {
+                    hevc: false,
+                    width: 1280,
+                    height: 720,
+                    bitrate: 4_000_000,
+                }),
+                Some(vec![(proj.join("microphone.m4a"), 0.0, 0.5)]),
+            ),
+            (
+                "original_mic200",
+                None,
+                Some(vec![(proj.join("microphone.m4a"), 0.0, 2.0)]),
+            ),
         ];
         for (name, enc, stems) in cases {
             let dest = PathBuf::from(&out).join(format!("{name}.mp4"));
             let t = std::time::Instant::now();
             let r = convert(&Conversion {
-                video: &video, encoding: enc, stems, audio_bitrate: 128_000, out: &dest,
+                video: &video,
+                encoding: enc,
+                stems,
+                audio_bitrate: 128_000,
+                out: &dest,
                 tmp: PathBuf::from(&out).join(format!(".{name}.exporting.mp4")),
-                progress: &|_| {}, cancel: &cancel, for_sharing: true,
+                progress: &|_| {},
+                cancel: &cancel,
+                for_sharing: true,
             });
             println!("{name}: {:?} in {:.2}s", r, t.elapsed().as_secs_f64());
         }
