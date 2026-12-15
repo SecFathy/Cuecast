@@ -53,7 +53,10 @@ pub fn make_overlay<R: Runtime>(app: &AppHandle<R>, label: &str, opts: OverlayOp
     let _ = on_main(app, move || {
         with_ns_window(&win, |w| {
             if opts.exclude_from_capture {
-                w.setSharingType(NSWindowSharingType::None);
+                // Debug builds can show them in screenshots (for UI checks).
+                if !(cfg!(debug_assertions) && std::env::var("CUECAST_DEBUG_CAPTURABLE").is_ok()) {
+                    w.setSharingType(NSWindowSharingType::None);
+                }
             }
             w.setLevel(opts.level);
             w.setCollectionBehavior(

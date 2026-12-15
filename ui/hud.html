@@ -30,6 +30,14 @@
   button.armed { background: #ff453a !important; color: #fff !important; animation: armpulse .9s ease-in-out infinite; }
   @keyframes armpulse { 50% { box-shadow: 0 0 0 4px rgba(255,69,58,.35); } }
   body.paused button.pause { background: #ffd60a; color: #1a1a1a; }
+  .levels { display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 6px; position: relative; }
+  .levels svg.ic { width: 14px; height: 14px; color: rgba(255,255,255,.55); flex-shrink: 0; }
+  #wave { width: 112px; height: 26px; display: block; }
+  .levels .warn { position: absolute; inset: 0 0 0 27px; display: none; align-items: center; font-size: 11px; font-weight: 600; color: #ffd60a; white-space: nowrap; }
+  .levels.silent #wave { opacity: .25; }
+  .levels.silent .warn { display: flex; }
+  .levels.silent svg.ic { color: #ffd60a; }
+  .levels.hidden { display: none; }
   .sep { width: 1px; height: 20px; background: rgba(255,255,255,.14); margin: 0 4px; }
   [data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); white-space: nowrap;
     font-size: 11px; padding: 4px 8px; border-radius: 6px; background: rgba(0,0,0,.85); }
@@ -40,6 +48,11 @@
   <div class="dot"></div>
   <div class="time" id="time" data-tauri-drag-region>0:00</div>
   <div class="state" data-tauri-drag-region>Paused</div>
+  <div class="levels hidden" id="levels" data-tauri-drag-region title="Live audio level">
+    <svg class="ic" id="levelIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    <canvas id="wave" data-tauri-drag-region></canvas>
+    <div class="warn" data-tauri-drag-region>No sound from the mic</div>
+  </div>
   <div class="grow" data-tauri-drag-region></div>
   <button id="prompter" title="Teleprompter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 10h16M4 14h10M4 18h7"/></svg></button>
   <button id="pp" title="Play / pause teleprompter"><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" fill="currentColor"/></svg></button>
@@ -109,6 +122,54 @@
   window.addEventListener('mouseup', (e) => {
     if (e.target.closest('#stop')) return;
     setTimeout(() => invoke('return_focus'), 120);
+  });
+
+  // Live audio wave: the microphone (bright) over system audio (dim), as recorded.
+  const wave = $('wave'), wctx = wave.getContext('2d');
+  const BARS = 28;
+  const hist = { mic: new Array(BARS).fill(0), sys: new Array(BARS).fill(0) };
+  let silentSince = 0;
+  const toLevel = (p) => Math.max(0, Math.min(1, (20 * Math.log10(p + 1e-6) + 54) / 54));
+  function sizeWave() {
+    const r = devicePixelRatio || 1;
+    wave.width = Math.round(112 * r); wave.height = Math.round(26 * r);
+    wctx.setTransform(r, 0, 0, r, 0, 0);
+  }
+  sizeWave();
+  function drawWave(paused) {
+    wctx.clearRect(0, 0, 112, 26);
+    const step = 112 / BARS, bw = Math.max(1.5, step - 1.6);
+    for (let i = 0; i < BARS; i++) {
+      const x = i * step + (step - bw) / 2;
+      const s = hist.sys[i], m = hist.mic[i];
+      if (s > 0) {
+        const h = Math.max(2, s * 24);
+        wctx.fillStyle = 'rgba(255,255,255,.22)';
+        wctx.beginPath(); wctx.roundRect(x, 13 - h / 2, bw, h, bw / 2); wctx.fill();
+      }
+      const h = Math.max(2, m * 24);
+      wctx.fillStyle = paused ? 'rgba(255,214,10,.55)' : m > 0.963 ? '#ff453a' : m > 0.889 ? '#ffd60a' : '#f0abfc';
+      wctx.beginPath(); wctx.roundRect(x, 13 - h / 2, bw, h, bw / 2); wctx.fill();
+    }
+  }
+  listen('audio-levels', (e) => {
+    const p = e.payload || {};
+    const box = $('levels');
+    box.classList.toggle('hidden', !p.has_mic && !p.has_system);
+    if (!p.has_mic) $('levelIcon').innerHTML = '<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a9 9 0 0 1 0 12"/>';
+    // Without a microphone, system audio is drawn as the main (bright) wave.
+    const main = p.has_mic ? p.mic : p.system;
+    const back = p.has_mic && p.has_system ? p.system : 0;
+    hist.mic.shift(); hist.mic.push(p.paused ? 0 : toLevel(main));
+    hist.sys.shift(); hist.sys.push(p.paused ? 0 : toLevel(back));
+    // Warn when a recorded microphone has been silent for 6 s (unplugged, muted, wrong input).
+    const now = performance.now();
+    if (!p.has_mic || p.paused || p.mic > 0.004) silentSince = now;
+    box.classList.toggle('silent', now - silentSince > 6000);
+    box.title = box.classList.contains('silent')
+      ? 'The microphone has been silent for a while. Check that it is plugged in, unmuted and the right one is selected.'
+      : 'Live audio level' + (p.has_mic && p.has_system ? ' (bright: microphone · dim: system audio)' : '');
+    drawWave(p.paused);
   });
 
   listen('recording-tick', (e) => { $('time').textContent = fmt(e.payload); });

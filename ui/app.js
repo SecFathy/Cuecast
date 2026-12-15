@@ -220,6 +220,7 @@ function go(page) {
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   if (page === 'library') loadLibrary();
   if (page === 'settings') renderSettings();
+  startMeter(false);
 }
 $$('.nav-item').forEach((n) => (n.onclick = () => go(n.dataset.page)));
 
@@ -385,65 +386,140 @@ $('#camEnabled').onchange = async (e) => {
 };
 
 // ------------------------------------------------------------------ microphone + meter
+// A live waveform of the selected microphone, shown at the chosen mic volume.
+// It runs only while the Record page is in front (so the mic isn't held open in
+// the background). Bluetooth headsets drop to call quality while their mic is
+// open, so for those it runs only on request (Test), for 10 s.
 let meter = { stream: null, ctx: null, raf: 0 };
 let meterGen = 0;
+let meterTimer = 0;
+const WAVE_BARS = 48;
+let waveHist = new Array(WAVE_BARS).fill(0);
+let meterStats = { since: 0, loud: 0, clip: 0, last: 0 };
+
+function micIsBluetooth() {
+  const m = devices.microphones.find((d) => d.id === S.mic_id);
+  return !!(m && m.bluetooth);
+}
+function recordPageActive() {
+  return !!document.querySelector('#page-record.active');
+}
+function meterWanted() {
+  return !!S.mic_id && state === 'idle' && !document.hidden && document.hasFocus() && recordPageActive() && !micIsBluetooth();
+}
 function stopMeter() {
   meterGen++;
+  clearTimeout(meterTimer);
+  meterTimer = 0;
   cancelAnimationFrame(meter.raf);
   meter.stream?.getTracks().forEach((t) => t.stop());
   meter.ctx?.close().catch(() => {});
   meter = { stream: null, ctx: null, raf: 0 };
-  $('#micMeter').style.width = '0%';
-}
-// The meter only opens the microphone on request (Test button / mic change) and for a
-// short time, so the mic indicator isn't on and Bluetooth headsets don't drop to call quality.
-let meterTimer = 0;
-async function startMeter(run = false) {
-  stopMeter();
-  clearTimeout(meterTimer);
-  const gen = meterGen;
+  waveHist.fill(0);
+  drawMicWave();
   $('#micTest').textContent = 'Test';
-  if (!S.mic_id || state !== 'idle' || document.hidden || !run) { $('#micMeterWrap').classList.toggle('hidden', !S.mic_id); return; }
-  $('#micMeterWrap').classList.remove('hidden');
+  setMicStatus(S.mic_id ? (micIsBluetooth() ? 'Click Test to check this headset' : 'Paused — click Test to listen') : '', '');
+}
+function setMicStatus(text, kind) {
+  const el = $('#micStatus');
+  el.textContent = text;
+  el.className = 'mic-status' + (kind ? ' ' + kind : '');
+}
+function drawMicWave() {
+  const c = $('#micWave');
+  if (!c) return;
+  const r = devicePixelRatio || 1;
+  const w = c.clientWidth || 200, h = c.clientHeight || 34;
+  if (c.width !== Math.round(w * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const g = c.getContext('2d');
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const step = w / WAVE_BARS, bw = Math.max(2, step - 2);
+  for (let i = 0; i < WAVE_BARS; i++) {
+    const v = waveHist[i];
+    const bh = Math.max(3, v * (h - 2));
+    g.fillStyle = v > 0.963 ? '#ff453a' : v > 0.889 ? '#ffd60a' : v > 0.02 ? '#30d158' : 'rgba(255,255,255,.14)';
+    g.globalAlpha = 0.45 + 0.55 * (i / WAVE_BARS); // older bars fade
+    g.beginPath(); g.roundRect(i * step + (step - bw) / 2, (h - bh) / 2, bw, bh, bw / 2); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+/// `manual`: started with the Test button (runs 10 s, also for Bluetooth).
+async function startMeter(manual = false) {
+  const want = manual ? (!!S.mic_id && state === 'idle' && !document.hidden) : meterWanted();
+  $('#micMeterWrap').classList.toggle('hidden', !S.mic_id);
+  if (meter.stream && want && !manual) return; // already running
+  stopMeter();
+  if (!want) return;
+  const gen = meterGen;
   $('#micTest').textContent = 'Stop';
-  meterTimer = setTimeout(() => startMeter(false), 10000);
+  setMicStatus('Listening…', '');
+  // A Test run lasts 10 s and keeps going while you switch apps; then it goes
+  // back to the automatic mode.
+  if (manual) meterTimer = setTimeout(() => { stopMeter(); startMeter(false); }, 10000);
   try {
-    let constraints = { audio: true };
+    let constraints = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } };
     if (S.mic_id !== 'default') {
       const name = (devices.microphones.find((m) => m.id === S.mic_id) || {}).name;
       const list = await navigator.mediaDevices.enumerateDevices();
       const match = list.find((d) => d.kind === 'audioinput' && name && d.label && (d.label === name || d.label.includes(name) || name.includes(d.label)));
-      if (match) constraints = { audio: { deviceId: { exact: match.deviceId } } };
+      if (match) constraints.audio.deviceId = { exact: match.deviceId };
     }
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     if (gen !== meterGen) { stream.getTracks().forEach((t) => t.stop()); return; } // superseded
     const ctx = new AudioContext();
     const src = ctx.createMediaStreamSource(stream);
     const an = ctx.createAnalyser();
-    an.fftSize = 1024;
+    an.fftSize = 2048;
     src.connect(an);
     const buf = new Float32Array(an.fftSize);
     meter = { stream, ctx, raf: 0 };
-    const tick = () => {
+    meterStats = { since: performance.now(), loud: 0, clip: 0, last: 0 };
+    stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (gen === meterGen) { stopMeter(); setMicStatus('The microphone was disconnected', 'bad'); } });
+    let lastPush = 0;
+    const tick = (t) => {
+      if (gen !== meterGen) return;
       an.getFloatTimeDomainData(buf);
-      let sum = 0;
-      for (const v of buf) sum += v * v;
-      const rms = Math.sqrt(sum / buf.length);
-      const level = Math.min(1, Math.max(0, (20 * Math.log10(rms + 1e-6) + 60) / 60));
-      $('#micMeter').style.width = (level * 100).toFixed(1) + '%';
-      if (gen === meterGen) meter.raf = requestAnimationFrame(tick);
+      let peak = 0;
+      for (const v of buf) { const a = Math.abs(v); if (a > peak) peak = a; }
+      peak *= (S.mic_volume ?? 100) / 100; // as it will sound in the recording
+      if (t - lastPush > 45) {
+        lastPush = t;
+        const level = Math.min(1, Math.max(0, (20 * Math.log10(peak + 1e-6) + 54) / 54));
+        waveHist.shift(); waveHist.push(level);
+        drawMicWave();
+        // Friendly verdict over the last few seconds.
+        const now = performance.now();
+        if (peak > 0.012) meterStats.loud = now;
+        if (peak >= 0.99) meterStats.clip = now;
+        if (now - meterStats.last > 400) {
+          meterStats.last = now;
+          const vol = S.mic_volume ?? 100;
+          if (vol === 0) setMicStatus('Muted by the volume slider', 'warn');
+          else if (now - meterStats.clip < 1500) setMicStatus('Too loud — lower the volume', 'bad');
+          else if (now - meterStats.loud < 2500) setMicStatus('Working — sounds good', 'good');
+          else if (now - meterStats.since > 3000) setMicStatus('Very quiet — say something, or check the mic', 'warn');
+        }
+      }
+      meter.raf = requestAnimationFrame(tick);
     };
-    tick();
+    meter.raf = requestAnimationFrame(tick);
   } catch (e) {
+    if (gen !== meterGen) return;
     $('#micTest').textContent = 'Test';
-    showError(e && e.name === 'NotAllowedError'
+    const blocked = e && e.name === 'NotAllowedError';
+    setMicStatus(blocked ? 'Microphone access is blocked' : 'Couldn’t open this microphone', 'bad');
+    if (manual) showError(blocked
       ? 'Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone.'
       : 'Couldn’t open this microphone. It may be unplugged or in use by another app.');
   }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) startMeter(false); });
-window.addEventListener('blur', () => startMeter(false));
-$('#micTest').onclick = () => startMeter(!meter.stream);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMeter(); else startMeter(false); });
+window.addEventListener('blur', () => { if (!meterTimer) stopMeter(); });
+window.addEventListener('focus', () => startMeter(false));
+window.addEventListener('resize', drawMicWave);
+$('#micTest').onclick = () => (meter.stream ? stopMeter() : startMeter(true));
 
 function renderMics() {
   const sel = $('#micSelect');
@@ -460,7 +536,7 @@ function renderMics() {
     $('#btHint').classList.toggle('hidden', !(m && m.bluetooth));
   };
   btHint();
-  sel.onchange = async () => { await save({ mic_id: sel.value }); btHint(); renderVolumes(); startMeter(true); };
+  sel.onchange = async () => { await save({ mic_id: sel.value }); btHint(); renderVolumes(); startMeter(micIsBluetooth()); };
 }
 
 // Separate volumes for the microphone and system audio (percent; 100 = as captured).
@@ -674,12 +750,13 @@ async function loadLibrary() {
   const grid = $('#libGrid');
   grid.innerHTML = files.map((f, i) => `
     <div class="vid" data-i="${i}">
-      <div class="thumb" data-open="${i}" role="button" tabindex="0" aria-label="Play ${esc(f.name)}"><span class="dur hidden"></span><div class="play"><div>${icon('play')}</div></div></div>
+      <div class="thumb" data-open="${i}" role="button" tabindex="0" aria-label="Play ${esc(f.name)}">${f.kind === 'project' ? `<span class="kind">${icon('project')}Project</span>` : ''}<span class="dur hidden"></span><div class="play"><div>${icon('play')}</div></div></div>
       <div class="info"><div class="n" dir="auto" title="${esc(f.name)}">${esc(f.name)}</div>
         <div class="s"><span>${fmtDate(f.modified)}</span><span>·</span><span>${fmtSize(f.size)}</span></div></div>
       <div class="actions">
-        <button class="btn sm ghost" data-reveal="${i}">${icon('folder')}Finder</button>
-        <button class="btn sm ghost danger" data-trash="${i}">${icon('trash')}Delete</button>
+        <button class="btn sm ghost" data-export="${i}">${icon('export')}Export</button>
+        <button class="btn sm ghost" data-reveal="${i}" aria-label="Show in Finder" title="Show in Finder">${icon('folder')}</button>
+        <button class="btn sm ghost danger" data-trash="${i}" aria-label="Delete" title="Delete">${icon('trash')}</button>
       </div>
     </div>`).join('');
   $$('[data-open]', grid).forEach((el) => {
@@ -687,9 +764,11 @@ async function loadLibrary() {
     el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.onclick(); } };
   });
   $$('[data-reveal]', grid).forEach((el) => (el.onclick = () => invoke('reveal_file', { path: files[el.dataset.reveal].path })));
+  $$('[data-export]', grid).forEach((el) => (el.onclick = () => openExport(files[el.dataset.export].path)));
   $$('[data-trash]', grid).forEach((el) => (el.onclick = async () => {
     const f = files[el.dataset.trash];
-    if (!(await confirmDialog(`Move “${f.name}” to the Trash?`))) return;
+    const what = f.kind === 'project' ? `the project “${f.name}” (its video and separate audio)` : `“${f.name}”`;
+    if (!(await confirmDialog(`Move ${what} to the Trash?`))) return;
     try { await invoke('trash_file', { path: f.path }); toast('Moved to Trash'); loadLibrary(); }
     catch (e) { toast(String(e), 'err'); }
   }));
@@ -794,22 +873,143 @@ async function showDone(path) {
   $('#donePath').textContent = path;
   $('#doneThumb').style.backgroundImage = '';
   $('#doneOverlay').classList.add('show');
-  setTimeout(() => $('#doneOpen').focus(), 50);
+  setTimeout(() => $('#doneExport').focus(), 50);
   $('#doneOpen').onclick = () => invoke('open_file', { path });
+  $('#doneExport').onclick = () => { $('#doneOverlay').classList.remove('show'); openExport(path); };
   $('#doneReveal').onclick = () => invoke('reveal_file', { path });
   const meta = await invoke('recording_meta', { path });
   if (meta.thumbnail) $('#doneThumb').style.backgroundImage = `url(${meta.thumbnail})`;
-  if (meta.duration) $('#donePath').textContent = `${fmtTime(meta.duration)} · ${Math.round(meta.width)}×${Math.round(meta.height)} · ${path.split('/').pop()}`;
+  const proj = (path.match(/([^/]+)\.cuecast\//) || [])[1];
+  if (meta.duration) $('#donePath').textContent = `${fmtTime(meta.duration)} · ${Math.round(meta.width)}×${Math.round(meta.height)} · ${proj || path.split('/').pop()}`;
 }
 $('#doneClose').onclick = () => $('#doneOverlay').classList.remove('show');
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') $('#doneOverlay').classList.remove('show');
+  if (e.key !== 'Escape') return;
+  $('#doneOverlay').classList.remove('show');
+  if (!exp.running) closeExport();
+});
+
+// ------------------------------------------------------------------ export
+const EXPORT_DESC = {
+  original: 'Exactly as recorded',
+  high: 'Sharp text · YouTube, LMS, Drive',
+  medium: 'Smaller · good for sharing',
+  low: 'Smallest · email and chat',
+};
+let exp = { plan: null, path: '', id: 0, running: false, out: '' };
+
+function closeExport() { $('#exportOverlay').classList.remove('show'); }
+function exportView(which) {
+  $('#exForm').classList.toggle('hidden', which !== 'form');
+  $('#exRun').classList.toggle('hidden', which !== 'run');
+  $('#exDone').classList.toggle('hidden', which !== 'done');
+}
+
+async function openExport(path) {
+  let plan;
+  try { plan = await invoke('export_plan', { path }); } catch (e) { showError(String(e)); return; }
+  exp = { plan, path, id: 0, running: false, out: '' };
+  const preset = plan.presets.some((p) => p.key === S.export_preset) ? S.export_preset : 'high';
+  const codec = S.export_codec === 'hevc' ? 'hevc' : 'h264';
+  exp.preset = preset; exp.codec = codec;
+  exp.mic = Math.round((plan.mic_volume ?? 1) * 100);
+  exp.sys = Math.round((plan.system_volume ?? 1) * 100);
+  $('#exTitle').textContent = plan.title;
+  $('#exSub').textContent = `${fmtTime(plan.duration)} · ${Math.round(plan.width)}×${Math.round(plan.height)}` + (plan.is_project ? ' · Project' : '');
+  $('#exThumb').style.backgroundImage = plan.thumbnail ? `url(${plan.thumbnail})` : '';
+  renderExportPresets();
+  bindSeg($('#exCodec'), codec, (v) => { exp.codec = v; renderExportPresets(); });
+  const pct = (v) => (v === 0 ? 'Muted' : numFmt(0).format(v) + '%');
+  $('#exVolumes').classList.toggle('hidden', !(plan.has_mic || plan.has_system));
+  $('#exMicWrap').classList.toggle('hidden', !plan.has_mic);
+  $('#exSysWrap').classList.toggle('hidden', !plan.has_system);
+  const vol = (id, key) => {
+    const el = bindRange(id, exp[key], pct, (v) => { exp[key] = v; });
+    el.oninput = () => { exp[key] = Number(el.value); $('#' + id + 'Val').textContent = pct(exp[key]); };
+    el.ondblclick = () => { exp[key] = 100; el.value = 100; $('#' + id + 'Val').textContent = pct(100); };
+  };
+  vol('exMic', 'mic');
+  vol('exSys', 'sys');
+  exportView('form');
+  $('#exportOverlay').classList.add('show');
+  setTimeout(() => $('#exGo').focus(), 50);
+}
+
+function renderExportPresets() {
+  const plan = exp.plan;
+  $('#exPresets').innerHTML = plan.presets.map((p) => {
+    const bytes = exp.codec === 'hevc' ? p.bytes_hevc : p.bytes_h264;
+    const res = `${Math.round(p.width)}×${Math.round(p.height)}`;
+    return `<button class="preset${p.key === exp.preset ? ' on' : ''}" role="radio" aria-checked="${p.key === exp.preset}" data-k="${p.key}">
+      <div class="t">${esc(p.label)}</div><span class="size">${p.key === 'original' ? '' : 'up to '}${fmtSize(bytes)}</span>
+      <div class="d">${res} · ${EXPORT_DESC[p.key] || ''}</div></button>`;
+  }).join('');
+  $$('#exPresets .preset').forEach((b) => (b.onclick = () => { exp.preset = b.dataset.k; renderExportPresets(); }));
+  const original = exp.preset === 'original';
+  $('#exCodecRow').classList.toggle('disabled', original);
+  $$('#exCodec button').forEach((b) => (b.disabled = original));
+  $('#exCodecHint').textContent = original ? 'Kept as recorded'
+    : exp.codec === 'hevc' ? 'HEVC — about 40% smaller; plays on recent devices'
+    : 'H.264 — plays everywhere';
+}
+
+$('#exCancel').onclick = closeExport;
+$('#exClose').onclick = closeExport;
+$('#exGo').onclick = async () => {
+  const plan = exp.plan;
+  const label = plan.presets.find((p) => p.key === exp.preset)?.label || '';
+  const name = `${plan.title} – ${label}.mp4`.replace(/[/:]/g, '-');
+  let dest = null;
+  try {
+    dest = await window.__TAURI__.dialog.save({
+      title: 'Export video', defaultPath: plan.default_dir + '/' + name,
+      filters: [{ name: 'MPEG-4 video', extensions: ['mp4'] }],
+    });
+  } catch (e) { showError(String(e)); return; }
+  if (!dest) return;
+  if (!/\.(mp4|mov)$/i.test(dest)) dest += '.mp4';
+  save({ export_preset: exp.preset, export_codec: exp.codec });
+  $('#exBar').style.width = '0%'; $('#exPct').textContent = ''; $('#exStatus').textContent = 'Exporting…';
+  exportView('run');
+  exp.running = true; exp.out = dest;
+  try {
+    exp.id = await invoke('export_recording', { args: {
+      path: exp.path, preset: exp.preset, hevc: exp.codec === 'hevc',
+      mic_volume: plan.has_mic ? exp.mic / 100 : null,
+      system_volume: plan.has_system ? exp.sys / 100 : null,
+      dest,
+    } });
+  } catch (e) { exp.running = false; exportView('form'); showError(String(e)); }
+};
+$('#exStop').onclick = () => { if (exp.id) invoke('cancel_export', { id: exp.id }); $('#exStatus').textContent = 'Cancelling…'; };
+listen('export-progress', (e) => {
+  const p = e.payload || {};
+  if (p.id !== exp.id) return;
+  const pc = Math.round((p.progress || 0) * 100);
+  $('#exBar').style.width = pc + '%';
+  $('#exPct').textContent = pc + '%';
+});
+listen('export-done', (e) => {
+  const p = e.payload || {};
+  if (p.id !== exp.id) return;
+  exp.running = false;
+  if (p.cancelled) { exportView('form'); toast('Export cancelled'); return; }
+  if (p.error) { exportView('form'); showError(p.error, 'Export failed: '); return; }
+  $('#exBar').style.width = '100%';
+  const file = p.path.split('/').pop();
+  $('#exDoneMsg').textContent = `Exported “${file}”.`;
+  $('#exOpen').onclick = () => invoke('open_export', { path: p.path, reveal: false });
+  $('#exReveal').onclick = () => invoke('open_export', { path: p.path, reveal: true });
+  exportView('done');
+  setTimeout(() => $('#exReveal').focus(), 50);
 });
 
 listen('recording-state', (e) => {
   const p = e.payload || {};
   state = p.state === 'idle' ? 'idle' : p.state;
   if (p.state === 'recording') reachedRecording = true;
+  // The waveform stops while recording (the recording bar shows live levels) and comes back after.
+  if (p.state !== 'idle') stopMeter(); else setTimeout(() => startMeter(false), 300);
   $('#procOverlay').classList.toggle('show', p.state === 'processing');
   if (p.state === 'idle') {
     if (p.error) showError(p.error, reachedRecording && !p.finished ? 'Recording stopped: ' : '');
@@ -856,6 +1056,20 @@ listen('settings-changed', (e) => {
   loadLibrary();
   startMeter(false);
   checkUpdates(false);
+  const openProject = (m) => {
+    if (!m) return;
+    invoke('take_pending_open'); // handled now
+    if (m.error) { showError(m.error); return; }
+    go('library');
+    if (state === 'idle') openExport(m.path);
+  };
+  listen('open-project', (e) => openProject(e.payload));
+  invoke('take_pending_open').then(openProject);
+  invoke('debug_ui').then(async (d) => {
+    if (!d) return;
+    if (d.page) go(d.page);
+    if (d.export) { const f = (await invoke('list_recordings'))[0]; if (f) openExport(f.path); }
+  }).catch(() => {});
   // Startup problems / recovered recordings reported by the backend.
   setTimeout(async () => {
     for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);

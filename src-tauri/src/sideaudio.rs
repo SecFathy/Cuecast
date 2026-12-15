@@ -71,6 +71,38 @@ struct Entry {
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Highest peak (f32 bits) since the meter last read it, per source.
+static PEAK_SYSTEM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PEAK_MIC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Records an audio buffer's peak level for the live meter.
+pub fn note_level(src: Source, peak: f32) {
+    let cell = if src == Source::System { &PEAK_SYSTEM } else { &PEAK_MIC };
+    let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        (peak > f32::from_bits(old)).then(|| peak.to_bits())
+    });
+}
+
+/// (system, microphone) peaks since the last call, at the chosen volumes.
+pub fn take_levels() -> (f32, f32) {
+    let (gs, gm) = gains();
+    let s = f32::from_bits(PEAK_SYSTEM.swap(0, Ordering::Relaxed)) * gs as f32;
+    let m = f32::from_bits(PEAK_MIC.swap(0, Ordering::Relaxed)) * gm as f32;
+    (s.min(1.0), m.min(1.0))
+}
+
+static REQUESTED: Mutex<(bool, bool)> = Mutex::new((false, false));
+
+/// The microphone couldn't be started; the recording goes on without it.
+pub fn mic_dropped() {
+    lock(&REQUESTED).1 = false;
+}
+
+/// (system audio, microphone) the user asked to record.
+pub fn requested() -> (bool, bool) {
+    *lock(&REQUESTED)
+}
+
 static GAINS: Mutex<(f64, f64)> = Mutex::new((1.0, 1.0));
 
 /// (system, microphone) volume of the current recording.
@@ -81,8 +113,9 @@ pub fn gains() -> (f64, f64) {
 static ENTRIES: Mutex<Vec<SendBox<Entry>>> = Mutex::new(Vec::new());
 
 /// Starts a new session. Side recording only runs when a custom volume is set.
-pub fn reset(enabled: bool, system_gain: f64, mic_gain: f64) {
+pub fn reset(enabled: bool, system_gain: f64, mic_gain: f64, wants_system: bool, wants_mic: bool) {
     ENABLED.store(enabled, Ordering::SeqCst);
+    *lock(&REQUESTED) = (wants_system, wants_mic);
     *lock(&GAINS) = (system_gain.clamp(0.0, 2.0), mic_gain.clamp(0.0, 2.0));
     lock(&ENTRIES).clear();
 }

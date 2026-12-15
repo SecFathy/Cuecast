@@ -32,6 +32,8 @@ const ICONS = {
   move: '<path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
   fast: '<path d="M13 19 22 12 13 5v14zM2 19l9-7-9-7v14z"/>',
   slow: '<path d="M11 19 2 12l9-7v14zM22 19l-9-7 9-7v14z"/>',
+  export: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
+  project: '<path d="M4 5a2 2 0 0 1 2-2h8l6 6v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M14 3v6h6"/><path d="M10 12.5v5l4-2.5z"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
 };
 

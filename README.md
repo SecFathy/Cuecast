@@ -22,6 +22,8 @@ A modern macOS screen recorder built in **Rust** (Tauri 2 + ScreenCaptureKit), m
   - long recordings are written in seamless 5-minute chunks, so a crash or power loss costs at most the last chunk; leftovers are recovered and joined on the next launch
   - the Mac going to sleep, switching user or locking the screen pauses the recording
   - recording stops safely when the disk is nearly full
+- **Every recording is a project** (`<Title>.cuecast`, one item in Finder): the video plus the microphone and system audio kept as separate tracks. Export it any time from the Library as **Original**, **High** (1080p), **Medium** (720p) or **Low** (540p), in H.264 (plays everywhere) or HEVC (smaller), with new mic / system-audio volumes. Double-click a project in Finder to export it.
+- **Live audio levels**: a waveform of your microphone on the Record page (with a "sounds good / too quiet / too loud" check) and in the recording bar, which warns if the mic goes silent.
 - **Separate volumes** for the microphone and system audio (0–200 %, or muted), in Record → Microphone.
 - **Window + camera** recordings follow the window when you move it (the bubble moves with it).
 - Only one copy of Cuecast runs at a time; the recording bar hands keyboard focus back to the app you're presenting.
@@ -79,6 +81,7 @@ Diagnostics (debug builds only; compiled out of release builds): `CUECAST_SELFTE
 | Audio mix | `AVAssetReaderAudioMixOutput` → AAC, video passthrough (lossless, fast), only if a file contains more than one audio track |
 | Crash safety | every 5 min a second `SCStream` starts the next chunk while the first still records (~0.6 s overlap); the seam is found by cross-correlating the shared audio and snapped to the AAC packet grid (±10 ms) |
 | Volumes | `SCRecordingOutput` always writes one pre-mixed audio track, so when a volume isn't 100 % the same stream's separate system-audio and microphone buffers are also saved (hidden `.m4a` files). On save they're lined up with the movie by matching against its audio (sample-exact), mixed at the chosen volumes (soft limiter above 100 %) and the audio track is replaced; video is copied untouched. If anything fails the original mix is kept. No audio driver needed. |
+| Projects | `project.json` + `recording.mp4` + `microphone.m4a` / `system-audio.m4a`, each separate track joined across pauses and chunks so it lines up with the video (±2 ms). Export re-encodes with `AVAssetWriter` (size cap by orientation, never upscaled, bit rate scaled to the size), mixing the separate tracks when volumes change; "Original" with unchanged volumes is a plain copy. |
 | Window follow | when the window stops moving, the next chunk is aimed at its new frame (ScreenCaptureKit ends a recording output if a live stream is reconfigured) |
 | Desktop icons | Finder's `CreateDesktop` preference, restored on stop, on quit and on the next launch after a crash |
 

@@ -136,9 +136,10 @@
             <div class="card-title"><i data-icon="mic"></i>Microphone</div>
             <select id="micSelect" aria-label="Microphone"></select>
             <div class="meter-row" id="micMeterWrap">
-              <div class="meter"><div id="micMeter"></div></div>
+              <canvas id="micWave" aria-hidden="true"></canvas>
               <button class="btn sm ghost" id="micTest" aria-label="Test microphone level">Test</button>
             </div>
+            <div class="mic-status" id="micStatus" role="status" aria-live="polite"></div>
             <div class="field vol-field" id="micVolWrap">
               <label for="micVol">Microphone volume</label>
               <div class="range-row"><input type="range" id="micVol" aria-label="Microphone volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="micVolVal"></span></div>
@@ -336,10 +337,54 @@
     <div class="thumb" id="doneThumb"></div>
     <h2><span class="ok"><i data-icon="check"></i></span>Recording saved</h2>
     <p id="donePath"></p>
+    <p class="done-note">Saved as a project in your Library. Export it as a video now or any time later, at the quality you need.</p>
     <div class="actions">
-      <button class="btn primary" id="doneOpen"><i data-icon="play"></i>Play</button>
-      <button class="btn" id="doneReveal"><i data-icon="folder"></i>Show in Finder</button>
+      <button class="btn primary" id="doneExport"><i data-icon="export"></i>Export…</button>
+      <button class="btn" id="doneOpen"><i data-icon="play"></i>Play</button>
+      <button class="btn" id="doneReveal"><i data-icon="folder"></i>Finder</button>
       <button class="btn" id="doneClose">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- export -->
+<div class="overlay" id="exportOverlay">
+  <div class="modal export-modal" role="dialog" aria-modal="true" aria-labelledby="exTitle">
+    <div class="ex-head">
+      <div class="ex-thumb" id="exThumb"></div>
+      <div class="ex-headtext"><h2 id="exTitle" dir="auto"></h2><div class="ex-sub" id="exSub"></div></div>
+    </div>
+    <div id="exForm">
+      <div class="ex-label">Quality</div>
+      <div class="ex-presets" id="exPresets" role="radiogroup" aria-label="Export quality"></div>
+      <div class="row ex-codec" id="exCodecRow">
+        <div class="label"><div class="t">Video format</div><div class="d" id="exCodecHint"></div></div>
+        <div class="seg" id="exCodec"><button data-v="h264">Most compatible</button><button data-v="hevc">Smaller file</button></div>
+      </div>
+      <div id="exVolumes" class="hidden">
+        <div class="ex-label">Volume</div>
+        <div class="field vol-field" id="exMicWrap"><label for="exMic">Microphone</label>
+          <div class="range-row"><input type="range" id="exMic" aria-label="Microphone volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="exMicVal"></span></div></div>
+        <div class="field vol-field" id="exSysWrap"><label for="exSys">System audio</label>
+          <div class="range-row"><input type="range" id="exSys" aria-label="System audio volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="exSysVal"></span></div></div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="exCancel">Cancel</button>
+        <button class="btn primary" id="exGo"><i data-icon="export"></i>Export…</button>
+      </div>
+    </div>
+    <div id="exRun" class="hidden">
+      <div class="ex-progress"><div id="exBar"></div></div>
+      <div class="ex-status"><span id="exStatus">Exporting…</span><span id="exPct"></span></div>
+      <div class="actions"><button class="btn" id="exStop">Cancel export</button></div>
+    </div>
+    <div id="exDone" class="hidden">
+      <div class="ex-donemsg"><span class="ok"><i data-icon="check"></i></span><span id="exDoneMsg"></span></div>
+      <div class="actions">
+        <button class="btn primary" id="exOpen"><i data-icon="play"></i>Play</button>
+        <button class="btn" id="exReveal"><i data-icon="folder"></i>Show in Finder</button>
+        <button class="btn" id="exClose">Done</button>
+      </div>
     </div>
   </div>
 </div>

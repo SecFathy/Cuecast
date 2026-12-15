@@ -135,6 +135,7 @@ define_class!(
                 return;
             };
             if unsafe { buffer.is_valid() && buffer.data_is_ready() } {
+                crate::sideaudio::note_level(src, unsafe { peak_level(buffer) });
                 crate::sideaudio::on_buffer(stream as *const SCStream as usize, src, buffer);
             }
         }
@@ -771,6 +772,40 @@ fn started_at(o: &SCRecordingOutput) -> Option<std::time::Instant> {
     lock(&OUTPUT_STARTS).iter().rev().find(|(a, _)| *a == addr(o)).map(|(_, t)| *t)
 }
 
+/// (system audio, microphone) actually being captured in this session.
+pub fn audio_sources() -> (bool, bool) {
+    lock(&SESSION)
+        .as_ref()
+        .map(|s| unsafe { (s.0.config.capturesAudio(), s.0.config.captureMicrophone()) })
+        .unwrap_or((false, false))
+}
+
+/// Peak sample level (0…1) of an audio buffer (float or 16-bit PCM).
+unsafe fn peak_level(buf: &CMSampleBuffer) -> f32 {
+    let Some(fmt) = buf.format_description() else { return 0.0 };
+    let asbd = objc2_core_media::CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
+    if asbd.is_null() {
+        return 0.0;
+    }
+    let (flags, bits) = ((*asbd).mFormatFlags, (*asbd).mBitsPerChannel);
+    let Some(block) = buf.data_buffer() else { return 0.0 };
+    let len = block.data_length().min(1 << 16);
+    let mut bytes = vec![0u8; len];
+    let Some(ptr) = std::ptr::NonNull::new(bytes.as_mut_ptr().cast()) else { return 0.0 };
+    if block.copy_data_bytes(0, len, ptr) != 0 {
+        return 0.0;
+    }
+    let is_float = flags & 1 != 0; // kAudioFormatFlagIsFloat
+    if is_float && bits == 32 {
+        bytes.chunks_exact(4).map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]).abs()).fold(0.0, f32::max)
+    } else if bits == 16 {
+        bytes.chunks_exact(2).map(|c| (i16::from_ne_bytes([c[0], c[1]]) as f32 / 32768.0).abs()).fold(0.0, f32::max)
+    } else {
+        0.0
+    }
+    .min(1.0)
+}
+
 /// Creates a stream for `filter`/`config` with a (no-op) screen output attached.
 unsafe fn new_stream(
     filter: &SCContentFilter,
@@ -792,23 +827,25 @@ unsafe fn new_stream(
             Some(&queue),
         )
         .map_err(|e| e.localizedDescription().to_string())?;
-    if crate::sideaudio::enabled() {
-        // System audio and microphone, delivered separately (for custom volumes).
-        let audio_queue = dispatch2::DispatchQueue::new("app.cuecast.audio", None);
-        if config.capturesAudio() {
-            stream
-                .addStreamOutput_type_sampleHandlerQueue_error(
-                    ProtocolObject::from_ref(delegate),
-                    SCStreamOutputType::Audio,
-                    Some(&audio_queue),
-                )
-                .map_err(|e| e.localizedDescription().to_string())?;
-        }
+    {
+        // System audio and microphone, delivered separately: for the live level
+        // meter, and kept as separate tracks in the project. One queue each.
         if config.captureMicrophone() {
+            let mic_queue = dispatch2::DispatchQueue::new("app.cuecast.mic", None);
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(
                     ProtocolObject::from_ref(delegate),
                     SCStreamOutputType::Microphone,
+                    Some(&mic_queue),
+                )
+                .map_err(|e| e.localizedDescription().to_string())?;
+        }
+        if config.capturesAudio() {
+            let audio_queue = dispatch2::DispatchQueue::new("app.cuecast.audio", None);
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(delegate),
+                    SCStreamOutputType::Audio,
                     Some(&audio_queue),
                 )
                 .map_err(|e| e.localizedDescription().to_string())?;
@@ -1167,11 +1204,13 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
         }
 
         let wants_mic = req.mic_id.as_ref().map(|m| !m.is_empty()).unwrap_or(false);
-        let custom = |v: f64| (v - 1.0).abs() > 0.005;
         crate::sideaudio::reset(
-            (req.system_audio && custom(req.system_volume)) || (wants_mic && custom(req.mic_volume)),
+            // Always kept separately (projects can be exported with other volumes later).
+            req.system_audio || wants_mic,
             req.system_volume,
             req.mic_volume,
+            req.system_audio,
+            wants_mic,
         );
         let mut warning = None;
         let mut attempt = 0;
@@ -1206,6 +1245,7 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
             if code == ERR_MIC_START && wants_mic && attempt == 1 {
                 log::warn!("microphone failed to start; retrying without it");
                 config.setCaptureMicrophone(false);
+                crate::sideaudio::mic_dropped();
                 warning = Some("The microphone couldn’t be started, so this recording has no microphone audio. Check that it’s plugged in and allowed in System Settings.".to_string());
                 continue;
             }

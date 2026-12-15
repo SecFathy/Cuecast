@@ -4,12 +4,13 @@
 mod capture;
 mod desktop;
 mod media;
+mod project;
 mod sideaudio;
 mod native;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -167,7 +168,20 @@ fn check_output_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Debug test runs use their own folder and never touch the real one.
+fn selftest_dir() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var("CUECAST_SELFTEST_DIR").ok().map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
 fn output_dir(app: &AppHandle) -> PathBuf {
+    if let Some(d) = selftest_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
     let dir = setting(app, "output_dir")
         .as_str()
         .map(PathBuf::from)
@@ -463,7 +477,7 @@ fn recording_display(args: &StartArgs) -> Option<u32> {
 fn show_hud(app: &AppHandle, display_id: Option<u32>) {
     close_window(app, "hud");
     let (dx, dy, dw, dh) = native::display_bounds(display_id);
-    let (w, h) = (440.0, 64.0);
+    let (w, h) = (540.0, 64.0);
     if WebviewWindowBuilder::new(app, "hud", WebviewUrl::App("hud.html".into()))
         .title("Recording")
         .inner_size(w, h)
@@ -560,18 +574,18 @@ fn run_countdown(app: &AppHandle, seconds: u32, display_id: Option<u32>) -> bool
     !CANCEL_COUNTDOWN.load(Ordering::SeqCst)
 }
 
-fn new_output_path(app: &AppHandle, format: &str) -> PathBuf {
-    let ext = if format == "mov" { "mov" } else { "mp4" };
-    let stamp = chrono::Local::now().format("%Y-%m-%d at %H.%M.%S");
-    let dir = output_dir(app);
-    let mut path = dir.join(format!("Cuecast {stamp}.{ext}"));
-    let mut i = 2;
-    while path.exists() {
-        path = dir.join(format!("Cuecast {stamp} ({i}).{ext}"));
-        i += 1;
-    }
-    path
+/// True if a project folder holds any video file.
+fn dir_has_video(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                !n.starts_with('.') && (n.ends_with(".mp4") || n.ends_with(".mov"))
+            })
+        })
+        .unwrap_or(false)
 }
+
 
 /// ⌘⇧8 (pause) and ⌘⇧0 (prompter) are only claimed while recording, so they
 /// don't steal those keys from other apps (e.g. Google Docs) the rest of the time.
@@ -697,10 +711,21 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
             place_camera_in_window(&app, args.req.window_id);
         }
         let camera_id = if args.camera { native::window_number(&app, "camera") } else { None };
-        let path = new_output_path(&app, &args.req.format);
+        // Every recording is a project (a .cuecast package) holding its video.
+        let path = project::create(&output_dir(&app), &args.req.format)?;
         let req = args.req.clone();
-        if let Some(w) = capture::start(&req, &path, camera_id)? {
-            *capture::lock(&WARNING) = Some(w);
+        match capture::start(&req, &path, camera_id) {
+            Ok(w) => {
+                if let Some(w) = w {
+                    *capture::lock(&WARNING) = Some(w);
+                }
+            }
+            Err(e) => {
+                if let Some(dir) = project::dir_of(&path) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                return Err(e);
+            }
         }
         log::info!("recording started: mode={} res={} fps={} codec={}", req.mode, req.resolution, req.fps, req.codec);
 
@@ -719,6 +744,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
             let _ = app.emit("prompter-control", "play");
         }
         spawn_ticker(app.clone(), capture::generation(), path.clone());
+        spawn_level_meter(app.clone(), capture::generation());
         if args.camera && req.mode == "window" {
             spawn_window_follow(app.clone(), capture::generation());
         }
@@ -762,6 +788,22 @@ fn spawn_window_follow(app: AppHandle, generation: u64) {
 }
 
 /// Updates the timer and watches free disk space for one session.
+/// Sends the recording bar live audio levels (~16 per second).
+fn spawn_level_meter(app: AppHandle, generation: u64) {
+    std::thread::spawn(move || {
+        let _ = sideaudio::take_levels();
+        let (has_system, has_mic) = capture::audio_sources();
+        while capture::is_recording() && capture::generation() == generation {
+            std::thread::sleep(Duration::from_millis(60));
+            let (system, mic) = sideaudio::take_levels();
+            let _ = app.emit_to("hud", "audio-levels", json!({
+                "system": system, "mic": mic, "paused": capture::is_paused(),
+                "has_system": has_system, "has_mic": has_mic,
+            }));
+        }
+    });
+}
+
 fn spawn_ticker(app: AppHandle, generation: u64, path: PathBuf) {
     std::thread::spawn(move || {
         let mut n = 0u32;
@@ -966,8 +1008,13 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
         // Separately recorded system audio / microphone (custom volumes).
         sideaudio::end_all();
         let sides = sideaudio::take();
+        let (sys_gain, mic_gain) = sideaudio::gains();
+        let custom = (sys_gain - 1.0).abs() > 0.005 || (mic_gain - 1.0).abs() > 0.005;
+        let project_dir = project::dir_of(&path);
+        // Where each segment's separately recorded audio sits on its timeline.
+        let mut placed: Vec<Option<Vec<media::Placed>>> = vec![None; segments.len()];
         if !discard {
-            let (sys_gain, mic_gain) = sideaudio::gains();
+            let _ = app.emit("recording-state", json!({ "state": "processing" }));
             for (i, seg) in segments.iter().enumerate() {
                 let Some(Some(side)) = sides.get(i) else { continue };
                 if media::playable_seconds(seg) <= 0.0 {
@@ -980,26 +1027,33 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                         let _ = std::fs::copy(&f, std::path::Path::new(&dir).join(format!("side{}-{}", i + 1, f.file_name().and_then(|n| n.to_str()).unwrap_or("x").rsplit('.').nth(1).unwrap_or("x"))));
                     }
                 }
-                match media::remix_audio(seg, side, sys_gain, mic_gain) {
-                    Ok(()) => log::info!("applied volumes to part {} (system {:.0}%, mic {:.0}%)", i + 1, sys_gain * 100.0, mic_gain * 100.0),
+                let pl = match media::align_side(seg, side) {
+                    Ok(pl) => pl,
                     Err(e) => {
-                        log::error!("volumes: {e}");
-                        let _ = capture::lock(&WARNING).get_or_insert("The volume settings couldn’t be applied, so the recording uses the original audio levels.".into());
+                        log::warn!("separate audio of part {}: {e}", i + 1);
+                        continue;
+                    }
+                };
+                if custom {
+                    match media::remix_audio(seg, &pl, sys_gain, mic_gain) {
+                        Ok(()) => log::info!("applied volumes to part {} (system {:.0}%, mic {:.0}%)", i + 1, sys_gain * 100.0, mic_gain * 100.0),
+                        Err(e) => {
+                            log::error!("volumes: {e}");
+                            let _ = capture::lock(&WARNING).get_or_insert("The volume settings couldn’t be applied, so the recording uses the original audio levels.".into());
+                        }
                     }
                 }
-            }
-        }
-        for side in sides.iter().flatten() {
-            for f in side.files() {
-                let _ = std::fs::remove_file(f);
+                placed[i] = Some(pl);
             }
         }
         if discard {
             for seg in &segments {
                 let _ = std::fs::remove_file(seg);
             }
+            if let Some(dir) = &project_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         } else {
-            let _ = app.emit("recording-state", json!({ "state": "processing" }));
             let total: u64 = segments.iter().filter_map(|s| std::fs::metadata(s).ok()).map(|m| m.len()).sum();
             let room = path.parent().and_then(free_bytes).map(|f| f > total + total / 10).unwrap_or(true);
             let result = if segments.len() > 1 && !room {
@@ -1012,13 +1066,70 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                 media::finalize_segments_cut(&segments, &cuts, &path)
             };
             let _ = std::fs::remove_file(capture::cuts_path(&path));
-            if let Err(e) = result {
-                log::error!("finalize: {e}");
-                error.get_or_insert(e);
-            }
             exists = media::playable_seconds(&path) > 0.0;
+            match &result {
+                Err(e) => {
+                    log::error!("finalize: {e}");
+                    error.get_or_insert(e.clone());
+                }
+                Ok(spans) if exists => {
+                    // Keep the microphone and system audio separately in the project,
+                    // lined up with the joined video, for exporting with other volumes.
+                    let mut files: [Option<String>; 2] = [None, None];
+                    let mut complete = true;
+                    if let Some(dir) = &project_dir {
+                        for (k, kind) in [sideaudio::Source::Mic, sideaudio::Source::System].into_iter().enumerate() {
+                            let parts: Vec<(Option<(PathBuf, f64)>, f64)> = spans
+                                .iter()
+                                .map(|(i, d)| {
+                                    let p = placed.get(*i).and_then(|v| v.as_ref()).and_then(|v| v.iter().find(|p| p.kind == kind));
+                                    (p.map(|p| (p.path.clone(), p.offset)), *d)
+                                })
+                                .collect();
+                            let (want_sys, want_mic) = sideaudio::requested();
+                            let recorded = if kind == sideaudio::Source::Mic { want_mic } else { want_sys };
+                            if !recorded {
+                                continue;
+                            }
+                            if parts.iter().any(|p| p.0.is_none()) {
+                                complete = false; // a part's separate audio is missing
+                            }
+                            if parts.iter().all(|p| p.0.is_none()) {
+                                continue;
+                            }
+                            let name = if kind == sideaudio::Source::Mic { project::MIC_FILE } else { project::SYSTEM_FILE };
+                            match media::join_stem(&parts, &dir.join(name)) {
+                                Ok(()) => files[k] = Some(name.to_string()),
+                                Err(e) => {
+                                    complete = false;
+                                    log::warn!("separate {kind:?} audio not kept: {e}");
+                                }
+                            }
+                        }
+                    }
+                    let meta = media::video_meta(&path);
+                    let [mic_file, sys_file] = files;
+                    project::update(&path, |p| {
+                        p.state = "ready".into();
+                        p.microphone = mic_file;
+                        p.system_audio = sys_file;
+                        p.mic_volume = mic_gain;
+                        p.system_volume = sys_gain;
+                        p.volumes_adjustable = complete && (p.microphone.is_some() || p.system_audio.is_some());
+                        p.duration = meta.duration;
+                        p.width = meta.width;
+                        p.height = meta.height;
+                    });
+                }
+                Ok(_) => {}
+            }
             if !exists && path.exists() {
                 error.get_or_insert("The recording file couldn’t be completed and may not play.".into());
+            }
+        }
+        for side in sides.iter().flatten() {
+            for f in side.files() {
+                let _ = std::fs::remove_file(f);
             }
         }
         if path.exists() {
@@ -1030,6 +1141,12 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                 }
             }
             media::make_visible(&path);
+        }
+        // A project that ended up with no video at all is removed.
+        if let Some(dir) = &project_dir {
+            if !discard && !dir_has_video(dir) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
         let warning = capture::lock(&WARNING).take();
 
@@ -1167,8 +1284,53 @@ fn install_quit_guard() {
 /// Finds recordings left behind by a crash / power loss / force quit and makes
 /// them visible again (joining the parts when possible).
 fn recover_orphans(app: &AppHandle) {
-    let dir = output_dir(app);
-    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    let root = output_dir(app);
+    let mut dirs = vec![root.clone()];
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| project::is_project_dir(p)));
+    }
+    let (mut recovered, mut lost) = (0, 0);
+    for dir in dirs {
+        let (r, l) = recover_in(&dir);
+        recovered += r;
+        lost += l;
+        if project::is_project_dir(&dir) {
+            if r > 0 {
+                if let Some(p) = project::load_or_guess(&dir) {
+                    let video = dir.join(&p.video);
+                    let meta = media::video_meta(&video);
+                    project::update(&video, |p| {
+                        p.state = "recovered".into();
+                        p.duration = meta.duration;
+                        p.width = meta.width;
+                        p.height = meta.height;
+                    });
+                }
+            } else if !dir_has_video(&dir) && l == 0 {
+                // A project whose recording never started (or was lost entirely).
+                if project::load(&dir).map(|p| p.state == "recording").unwrap_or(false) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            }
+        }
+    }
+    if recovered > 0 {
+        log::info!("recovered {recovered} recording(s)");
+        add_notice(format!(
+            "Cuecast closed unexpectedly last time. {recovered} recording{} {} recovered and saved to your Library{}.",
+            if recovered == 1 { "" } else { "s" },
+            if recovered == 1 { "was" } else { "were" },
+            if lost > 0 { " (the last few seconds before the crash couldn’t be saved)" } else { "" }
+        ));
+    } else if lost > 0 {
+        add_notice("Cuecast closed unexpectedly while recording last time, and that recording couldn’t be saved. The damaged file was moved to the Trash.".into());
+    }
+}
+
+/// Recovers the recordings left in one folder; returns (recovered, lost).
+fn recover_in(dir: &Path) -> (usize, usize) {
+    let dir = dir.to_path_buf();
+    let Ok(rd) = std::fs::read_dir(&dir) else { return (0, 0) };
     let mut groups: std::collections::BTreeMap<String, Vec<(usize, PathBuf)>> = Default::default();
     for entry in rd.flatten() {
         let p = entry.path();
@@ -1178,6 +1340,8 @@ fn recover_orphans(app: &AppHandle) {
         }
         if name.contains(".mixing.")
             || name.contains(".joining.")
+            || name.contains(".exporting.")
+            || name == ".project.json.tmp"
             || name == ".cuecast-write-test"
             || (name.starts_with('.') && (name.ends_with(".system.m4a") || name.ends_with(".mic.m4a")))
         {
@@ -1231,17 +1395,7 @@ fn recover_orphans(app: &AppHandle) {
         media::make_visible(&target);
         recovered += 1;
     }
-    if recovered > 0 {
-        log::info!("recovered {recovered} recording(s)");
-        add_notice(format!(
-            "Cuecast closed unexpectedly last time. {recovered} recording{} {} recovered and saved to your recordings folder{}.",
-            if recovered == 1 { "" } else { "s" },
-            if recovered == 1 { "was" } else { "were" },
-            if lost > 0 { " (the last few seconds before the crash couldn’t be saved)" } else { "" }
-        ));
-    } else if lost > 0 {
-        add_notice("Cuecast closed unexpectedly while recording last time, and that recording couldn’t be saved. The damaged file was moved to the Trash.".into());
-    }
+    (recovered, lost)
 }
 
 // ---------------------------------------------------------------------------
@@ -1250,10 +1404,28 @@ fn recover_orphans(app: &AppHandle) {
 
 #[derive(Serialize)]
 struct RecordingFile {
+    /// Display name (project title or file name).
     name: String,
+    /// The video to play / show (inside the project for projects).
     path: String,
+    /// "project" | "video"
+    kind: &'static str,
     size: u64,
     modified: i64,
+}
+
+fn mtime_ms(m: &std::fs::Metadata) -> i64 {
+    m.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
+        .unwrap_or(0)
 }
 
 #[tauri::command]
@@ -1263,32 +1435,285 @@ fn list_recordings(app: AppHandle) -> Vec<RecordingFile> {
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             let fname = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-            if !(ext == "mp4" || ext == "mov")
-                || fname.starts_with('.')
-                || fname.contains(".mixing.")
-                || fname.contains(".joining.")
-            {
+            if fname.starts_with('.') {
+                continue;
+            }
+            if project::is_project_dir(&p) {
+                let Some(proj) = project::load_or_guess(&p) else { continue };
+                if proj.state == "recording" {
+                    continue; // being recorded right now (or recovered at next launch)
+                }
+                let video = p.join(&proj.video);
+                let Ok(meta) = std::fs::metadata(&video) else { continue };
+                out.push(RecordingFile {
+                    name: proj.title,
+                    path: video.to_string_lossy().to_string(),
+                    kind: "project",
+                    size: dir_size(&p),
+                    modified: mtime_ms(&meta),
+                });
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+            if !(ext == "mp4" || ext == "mov") || fname.contains(".mixing.") || fname.contains(".joining.") {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
             out.push(RecordingFile {
                 name: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                 path: p.to_string_lossy().to_string(),
+                kind: "video",
                 size: meta.len(),
-                modified,
+                modified: mtime_ms(&meta),
             });
         }
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
     out
+}
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+/// (key, label, box width, box height, H.264 bit rate, HEVC bit rate, audio bit rate)
+const EXPORT_PRESETS: [(&str, &str, f64, f64, u32, u32, u32); 3] = [
+    ("high", "High", 1920.0, 1080.0, 8_000_000, 5_000_000, 160_000),
+    ("medium", "Medium", 1280.0, 720.0, 4_000_000, 2_500_000, 128_000),
+    ("low", "Low", 960.0, 540.0, 1_600_000, 1_000_000, 96_000),
+];
+
+/// Output size and bit rates of a preset for a `w`×`h` video (never upscaled).
+fn export_settings(preset: &str, w: f64, h: f64, hevc: bool) -> Option<(media::VideoEncoding, u32)> {
+    let (_, _, mut bw, mut bh, h264, hevc_bps, audio) = *EXPORT_PRESETS.iter().find(|p| p.0 == preset)?;
+    if h > w {
+        std::mem::swap(&mut bw, &mut bh); // portrait video: portrait box
+    }
+    let scale = (bw / w.max(1.0)).min(bh / h.max(1.0)).min(1.0);
+    let even = |v: f64| ((v * scale).round() as usize / 2 * 2).max(2);
+    let (tw, th) = (even(w), even(h));
+    let share = ((tw * th) as f64 / (bw * bh)).clamp(0.35, 1.0);
+    let base = if hevc { hevc_bps } else { h264 };
+    Some((media::VideoEncoding { hevc, width: tw, height: th, bitrate: (base as f64 * share) as u32 }, audio))
+}
+
+/// What the export dialog needs to know about a recording.
+#[tauri::command]
+async fn export_plan(app: AppHandle, path: String) -> Result<Value, String> {
+    let p = recording_path(&app, &path)?;
+    let (title, proj) = match project::dir_of(&p) {
+        Some(dir) => {
+            let proj = project::load_or_guess(&dir);
+            (project::title_of(&dir), proj)
+        }
+        None => (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), None),
+    };
+    let p2 = p.clone();
+    let meta = tauri::async_runtime::spawn_blocking(move || media::video_meta(&p2))
+        .await
+        .map_err(|e| e.to_string())?;
+    let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    let mut presets = vec![json!({
+        "key": "original", "label": "Original",
+        "width": meta.width, "height": meta.height,
+        "bytes_h264": size, "bytes_hevc": size,
+    })];
+    for (key, label, ..) in EXPORT_PRESETS {
+        let (a, ab) = export_settings(key, meta.width, meta.height, false).unwrap_or((media::VideoEncoding { hevc: false, width: 0, height: 0, bitrate: 0 }, 0));
+        let (b, _) = export_settings(key, meta.width, meta.height, true).unwrap_or((a.clone(), ab));
+        let bytes = |v: u32| ((v + ab) as f64 / 8.0 * meta.duration) as u64;
+        presets.push(json!({
+            "key": key, "label": label, "width": a.width, "height": a.height,
+            "bytes_h264": bytes(a.bitrate), "bytes_hevc": bytes(b.bitrate),
+        }));
+    }
+    let adjustable = proj.as_ref().map(|p| p.volumes_adjustable).unwrap_or(false);
+    let exports_dir = output_dir(&app).join("Exports");
+    let _ = std::fs::create_dir_all(&exports_dir);
+    let exports_dir = exports_dir.to_string_lossy().to_string();
+    Ok(json!({
+        "title": title,
+        "duration": meta.duration,
+        "width": meta.width,
+        "height": meta.height,
+        "thumbnail": meta.thumbnail,
+        "is_project": proj.is_some(),
+        "volumes_adjustable": adjustable,
+        "has_mic": adjustable && proj.as_ref().map(|p| p.microphone.is_some()).unwrap_or(false),
+        "has_system": adjustable && proj.as_ref().map(|p| p.system_audio.is_some()).unwrap_or(false),
+        "mic_volume": proj.as_ref().map(|p| p.mic_volume).unwrap_or(1.0),
+        "system_volume": proj.as_ref().map(|p| p.system_volume).unwrap_or(1.0),
+        "default_dir": exports_dir,
+        "presets": presets,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ExportArgs {
+    path: String,
+    preset: String,
+    #[serde(default)]
+    hevc: bool,
+    mic_volume: Option<f64>,
+    system_volume: Option<f64>,
+    dest: String,
+}
+
+static EXPORT_ID: AtomicU64 = AtomicU64::new(1);
+static EXPORTS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// Exports a recording at the chosen quality and volumes to `dest`. Runs in the
+/// background; reports "export-progress" and "export-done" events. Returns its id.
+#[tauri::command]
+fn export_recording(app: AppHandle, args: ExportArgs) -> Result<u64, String> {
+    if capture::is_recording() {
+        return Err("Finish the recording first — exporting uses the same video encoder.".into());
+    }
+    let src = recording_path(&app, &args.path)?;
+    let dest = PathBuf::from(&args.dest);
+    let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if ext != "mp4" && ext != "mov" {
+        return Err("Exports are saved as .mp4 or .mov files.".into());
+    }
+    if project::dir_of(&dest).is_some() || dest == src {
+        return Err("Choose a place outside the project to save the video.".into());
+    }
+    let parent = dest.parent().ok_or("Choose a folder to save the video in.")?.to_path_buf();
+    std::fs::create_dir_all(&parent).map_err(|e| format!("Couldn’t create the folder: {e}"))?;
+
+    let meta = media::video_meta(&src);
+    let encoding = if args.preset == "original" {
+        None
+    } else {
+        Some(export_settings(&args.preset, meta.width, meta.height, args.hevc).ok_or("Unknown quality")?)
+    };
+    // Other volumes than recorded: mix the separately kept tracks.
+    let mut stems = None;
+    if let Some(dir) = project::dir_of(&src) {
+        if let Some(p) = project::load_or_guess(&dir) {
+            let mv = args.mic_volume.unwrap_or(p.mic_volume).clamp(0.0, 2.0);
+            let sv = args.system_volume.unwrap_or(p.system_volume).clamp(0.0, 2.0);
+            let changed = (mv - p.mic_volume).abs() > 0.005 || (sv - p.system_volume).abs() > 0.005;
+            if p.volumes_adjustable && changed {
+                let mut v: media::Stems = Vec::new();
+                if let Some(m) = &p.microphone {
+                    v.push((dir.join(m), 0.0, mv));
+                }
+                if let Some(sa) = &p.system_audio {
+                    v.push((dir.join(sa), 0.0, sv));
+                }
+                stems = Some(v);
+            }
+        }
+    }
+    let size = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+    if let Some(free) = free_bytes(&parent) {
+        if free < size / 2 + MIN_FREE_BYTES / 2 {
+            return Err("There isn’t enough free disk space there to export this video.".into());
+        }
+    }
+
+    let id = EXPORT_ID.fetch_add(1, Ordering::SeqCst);
+    let cancel = Arc::new(AtomicBool::new(false));
+    capture::lock(&EXPORTS).push((id, cancel.clone()));
+    log::info!("export {id}: {} ({}{})", args.preset, if args.hevc { "HEVC" } else { "H.264" }, if stems.is_some() { ", new volumes" } else { "" });
+    std::thread::spawn(move || {
+        let name = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let tmp = parent.join(format!(".{name}.exporting.{ext}"));
+        let last = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
+        let app2 = app.clone();
+        let progress = move |f: f64| {
+            let mut l = capture::lock(&last);
+            if l.elapsed() >= Duration::from_millis(200) || f >= 1.0 {
+                *l = std::time::Instant::now();
+                let _ = app2.emit("export-progress", json!({ "id": id, "progress": f }));
+            }
+        };
+        let result = match (&encoding, &stems) {
+            // Nothing to change: a plain copy is exact and fast.
+            (None, None) => std::fs::copy(&src, &tmp).map(|_| ()).and_then(|_| std::fs::rename(&tmp, &dest)).map_err(|e| e.to_string()),
+            _ => media::convert(&media::Conversion {
+                video: &src,
+                encoding: encoding.as_ref().map(|e| e.0.clone()),
+                stems: stems.clone(),
+                audio_bitrate: encoding.as_ref().map(|e| e.1).unwrap_or(192_000),
+                out: &dest,
+                tmp: tmp.clone(),
+                progress: &progress,
+                cancel: &cancel,
+                for_sharing: true,
+            }),
+        };
+        // The temporary file, plus any helper copies AVFoundation left next to it.
+        let prefix = format!(".{name}.exporting.");
+        if let Ok(rd) = std::fs::read_dir(&parent) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        capture::lock(&EXPORTS).retain(|(i, _)| *i != id);
+        let cancelled = matches!(&result, Err(e) if e == "cancelled");
+        match &result {
+            Ok(()) => log::info!("export {id} done: {} bytes", std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0)),
+            Err(e) => log::warn!("export {id}: {e}"),
+        }
+        let _ = app.emit(
+            "export-done",
+            json!({
+                "id": id,
+                "path": dest.to_string_lossy(),
+                "cancelled": cancelled,
+                "error": result.err().filter(|_| !cancelled),
+            }),
+        );
+    });
+    Ok(id)
+}
+
+/// A project opened from Finder before the window was ready.
+static PENDING_OPEN: Mutex<Option<Value>> = Mutex::new(None);
+
+#[tauri::command]
+fn take_pending_open() -> Option<Value> {
+    capture::lock(&PENDING_OPEN).take()
+}
+
+/// Debug builds only: lets UI checks open a page / dialog at launch.
+#[tauri::command]
+fn debug_ui() -> Value {
+    if !cfg!(debug_assertions) {
+        return Value::Null;
+    }
+    json!({
+        "page": std::env::var("CUECAST_DEBUG_PAGE").ok(),
+        "export": std::env::var("CUECAST_DEBUG_EXPORT").ok(),
+    })
+}
+
+#[tauri::command]
+fn cancel_export(id: u64) {
+    if let Some((_, c)) = capture::lock(&EXPORTS).iter().find(|(i, _)| *i == id) {
+        c.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Opens or reveals an exported video (anywhere the user saved it).
+#[tauri::command]
+fn open_export(path: String, reveal: bool) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !(ext == "mp4" || ext == "mov") || !p.is_file() {
+        return Err("That video no longer exists.".into());
+    }
+    let mut cmd = std::process::Command::new("open");
+    if reveal {
+        cmd.arg("-R");
+    }
+    let _ = cmd.arg(&p).status();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1320,14 +1745,17 @@ fn open_file(app: AppHandle, path: String) -> Result<(), String> {
 #[tauri::command]
 fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
     let p = recording_path(&app, &path)?;
-    let _ = std::process::Command::new("open").arg("-R").arg(&p).status();
+    let target = project::dir_of(&p).unwrap_or(p);
+    let _ = std::process::Command::new("open").arg("-R").arg(&target).status();
     Ok(())
 }
 
 #[tauri::command]
 fn trash_file(app: AppHandle, path: String) -> Result<(), String> {
     let p = recording_path(&app, &path)?;
-    native::move_to_trash(&p.to_string_lossy())
+    // A project is deleted as a whole (video, separate audio, project file).
+    let target = project::dir_of(&p).unwrap_or(p);
+    native::move_to_trash(&target.to_string_lossy())
 }
 
 /// After a click on the recording bar / camera bubble, give the keyboard back
@@ -1589,13 +2017,17 @@ fn main() {
     let prompter_shortcut = prompter_shortcut();
     let pause_shortcut = pause_shortcut();
 
-    let app = tauri::Builder::default()
-        // A second launch just brings the running Cuecast forward.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // A second launch just brings the running Cuecast forward (debug test runs
+    // with their own folder may run next to an installed copy).
+    if selftest_dir().is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if !capture::is_recording() {
                 show_main(app);
             }
-        }))
+        }));
+    }
+    let app = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -1634,7 +2066,9 @@ fn main() {
                 log::error!("panic: {info}");
             }));
             log::info!("Cuecast {} starting", app.package_info().version);
-            desktop::recover();
+            if selftest_dir().is_none() {
+                desktop::recover();
+            }
             install_quit_guard();
             {
                 // Sleep, fast user switching or screen lock: pause so the part
@@ -1655,7 +2089,10 @@ fn main() {
                     let _ = rx.recv_timeout(Duration::from_secs(5));
                 });
             }
-            let config_dir = app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir());
+            let config_dir = match selftest_dir() {
+                Some(d) => d.join(".settings"),
+                None => app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir()),
+            };
             let _ = std::fs::create_dir_all(&config_dir);
             let settings_path = config_dir.join("settings.json");
             let mut settings = default_settings();
@@ -1729,6 +2166,26 @@ fn main() {
                 let h = handle.clone();
                 std::thread::spawn(move || selftest(h, mode));
             }
+            // Debug: CUECAST_DEBUG_EXPORT_RUN="video|preset|hevc(0/1)|mic|system|dest"
+            #[cfg(debug_assertions)]
+            if let Ok(spec) = std::env::var("CUECAST_DEBUG_EXPORT_RUN") {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let f: Vec<&str> = spec.split('|').collect();
+                    let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+                    let (tx, rx) = std::sync::mpsc::channel::<String>();
+                    let tx = Mutex::new(tx);
+                    h.listen("export-done", move |e| { let _ = capture::lock(&tx).send(e.payload().to_string()); });
+                    let r = export_recording(h.clone(), ExportArgs {
+                        path: f[0].into(), preset: f[1].into(), hevc: f.get(2) == Some(&"1"),
+                        mic_volume: num(3), system_volume: num(4), dest: f[5].into(),
+                    });
+                    eprintln!("[exporttest] started: {r:?}");
+                    eprintln!("[exporttest] done: {:?}", rx.recv_timeout(Duration::from_secs(300)));
+                    h.exit(0);
+                });
+            }
             // Only start/stop is global all the time; pause and prompter keys are
             // claimed while recording (see set_recording_shortcuts).
             if let Err(e) = handle.global_shortcut().register(record_shortcut) {
@@ -1778,6 +2235,12 @@ fn main() {
             toggle_pause,
             list_recordings,
             recording_meta,
+            export_plan,
+            export_recording,
+            cancel_export,
+            debug_ui,
+            take_pending_open,
+            open_export,
             open_file,
             reveal_file,
             trash_file,
@@ -1797,6 +2260,26 @@ fn main() {
 
     app.run(|app, event| match event {
         RunEvent::Reopen { .. } => show_main(app),
+        // A project double-clicked in Finder: show it, ready to export.
+        RunEvent::Opened { urls } => {
+            for url in urls {
+                let Ok(p) = url.to_file_path() else { continue };
+                if !project::is_project_dir(&p) {
+                    continue;
+                }
+                let msg = match project::load_or_guess(&p).map(|pr| p.join(pr.video)) {
+                    Some(video) if recording_path(app, &video.to_string_lossy()).is_ok() => {
+                        json!({ "path": video.to_string_lossy() })
+                    }
+                    _ => json!({ "error": "To export this project, move it into your recordings folder (Settings → Recordings folder) first." }),
+                };
+                *capture::lock(&PENDING_OPEN) = Some(msg.clone());
+                if !capture::is_recording() {
+                    show_main(app);
+                }
+                let _ = app.emit("open-project", msg);
+            }
+        }
         RunEvent::ExitRequested { api, .. } => {
             if must_save_before_quit() {
                 // Finish writing the recording first, then quit.
