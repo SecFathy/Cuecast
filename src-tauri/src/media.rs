@@ -387,6 +387,9 @@ pub fn align_side(video: &Path, side: &crate::sideaudio::Side) -> Result<Vec<Pla
             for pl in &placed {
                 let off = pl.offset;
                 let lo = t0 - off - 0.3;
+                if pl.kind == Source::Mic && side.mic_own {
+                    continue; // not in the movie, so it can't be matched against it
+                }
                 let Some((_, src)) = read_pcm(&pl.path, 0.0, (t0 - off + 1.8).max(0.0)) else { continue };
                 let a = &src[at(lo).min(src.len())..];
                 let e = energy(a);

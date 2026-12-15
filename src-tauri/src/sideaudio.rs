@@ -3,7 +3,8 @@
 //! audio track; the same stream also hands us system audio and microphone as
 //! separate sample buffers, which are saved here (one pair of files per segment).
 //! When recording stops they are lined up with the movie and remixed at the
-//! chosen volumes (see `media::remix_audio`). The movie's own mix stays as the
+//! chosen volumes (see `media::remix_audio`). A backup microphone recording
+//! (see `ownmic`) stands in when the screen recorder delivers no microphone. The movie's own mix stays as the
 //! fallback, so a problem here can never cost the recording.
 
 use std::path::{Path, PathBuf};
@@ -40,6 +41,9 @@ pub struct Side {
     pub mic: Option<Track>,
     /// Host-clock time (s) at which the segment's movie started (estimate).
     pub video_origin: Option<f64>,
+    /// `mic` came from Cuecast's own microphone recorder: the movie itself has
+    /// no microphone audio, so it must be mixed in.
+    pub mic_own: bool,
 }
 
 impl Side {
@@ -66,8 +70,13 @@ struct Entry {
     base: PathBuf,
     system: Option<Writer>,
     mic: Option<Writer>,
+    /// Backup microphone from Cuecast's own recorder (see `ownmic`).
+    own: Option<Writer>,
+    own_failed: bool,
     failed: bool,
     video_origin: Option<f64>,
+    /// Timestamps (host clock) of the first video frames of this segment's stream.
+    frames: Vec<f64>,
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -126,8 +135,43 @@ pub fn enabled() -> bool {
 
 /// Side file path for segment file `seg` (hidden, next to it).
 fn side_path(seg: &Path, src: Source) -> PathBuf {
+    side_named(seg, if src == Source::System { "system" } else { "mic" })
+}
+
+fn side_named(seg: &Path, kind: &str) -> PathBuf {
     let name = seg.file_stem().and_then(|s| s.to_str()).unwrap_or(".Cuecast");
-    seg.with_file_name(format!("{name}.{}.m4a", if src == Source::System { "system" } else { "mic" }))
+    seg.with_file_name(format!("{name}.{kind}.m4a"))
+}
+
+/// A buffer from Cuecast's own microphone recorder: kept as a backup
+/// microphone track of every segment being recorded.
+pub fn on_own_mic(buf: &CMSampleBuffer) {
+    note_level(Source::Mic, unsafe { crate::capture::peak_level(buf) });
+    if !enabled() {
+        return;
+    }
+    let mut entries = lock(&ENTRIES);
+    for e in entries.iter_mut().filter(|e| e.0.open && !e.0.own_failed) {
+        let e = &mut e.0;
+        unsafe {
+            if e.own.is_none() {
+                match create_writer(&side_named(&e.base, "ownmic"), buf) {
+                    Ok(w) => e.own = Some(w),
+                    Err(err) => {
+                        log::warn!("backup microphone unavailable: {err}");
+                        e.own_failed = true;
+                        continue;
+                    }
+                }
+            }
+            let Some(w) = e.own.as_ref() else { continue };
+            if w.writer.status() != AVAssetWriterStatus::Writing
+                || (w.input.isReadyForMoreMediaData() && !w.input.appendSampleBuffer(buf))
+            {
+                e.own_failed = true;
+            }
+        }
+    }
 }
 
 /// A new segment `index` (file `seg`) starts recording on `stream` via `output`.
@@ -145,8 +189,11 @@ pub fn begin(index: usize, stream: usize, output: usize, seg: &Path) {
             base: PathBuf::new(),
             system: None,
             mic: None,
+            own: None,
+            own_failed: true,
             failed: true,
             video_origin: None,
+            frames: Vec::new(),
         }));
     }
     let e = Entry {
@@ -157,8 +204,11 @@ pub fn begin(index: usize, stream: usize, output: usize, seg: &Path) {
         base: seg.to_path_buf(),
         system: None,
         mic: None,
+        own: None,
+        own_failed: false,
         failed: false,
         video_origin: None,
+        frames: Vec::new(),
     };
     if entries.len() == index {
         entries.push(SendBox(e));
@@ -182,6 +232,27 @@ pub fn output_started(output: usize) {
 
 pub fn host_now() -> f64 {
     unsafe { objc2_core_media::CMClock::host_time_clock().time().seconds() }
+}
+
+/// A video frame with timestamp `pts` (host clock) arrived from `stream`.
+pub fn on_frame(stream: usize, pts: f64) {
+    if !enabled() {
+        return;
+    }
+    let mut entries = lock(&ENTRIES);
+    if let Some(e) = entries.iter_mut().rev().find(|e| e.0.open && e.0.stream == stream) {
+        if e.0.frames.len() < 64 {
+            e.0.frames.push(pts);
+        }
+    }
+}
+
+/// When the segment's movie starts on the host clock: the first frame written
+/// after the recording output reported starting (more exact than that report,
+/// which arrives with some delay); the report's time when no frame fits.
+fn movie_origin(started: Option<f64>, frames: &[f64]) -> Option<f64> {
+    let t = started?;
+    Some(frames.iter().copied().filter(|p| *p >= t - 0.005 && *p <= t + 0.1).fold(f64::INFINITY, f64::min)).map(|f| if f.is_finite() { f } else { t })
 }
 
 /// A sample buffer of `src` audio arrived from `stream`.
@@ -262,16 +333,17 @@ unsafe fn create_writer(path: &Path, buf: &CMSampleBuffer) -> Result<Writer, Str
 
 /// Stops feeding segment `index` and finishes its files.
 pub fn end(index: usize) {
-    let (system, mic) = {
+    let (system, mic, own) = {
         let mut entries = lock(&ENTRIES);
         let Some(e) = entries.get_mut(index) else { return };
         e.0.open = false;
         if std::mem::replace(&mut e.0.closing, true) {
             return; // already finishing elsewhere
         }
-        (e.0.system.as_ref().map(|w| (w.writer.clone(), w.input.clone())), e.0.mic.as_ref().map(|w| (w.writer.clone(), w.input.clone())))
+        let pair = |w: &Option<Writer>| w.as_ref().map(|w| (w.writer.clone(), w.input.clone()));
+        (pair(&e.0.system), pair(&e.0.mic), pair(&e.0.own))
     };
-    for (writer, input) in [system, mic].into_iter().flatten() {
+    for (writer, input) in [system, mic, own].into_iter().flatten() {
         unsafe { finish(&writer, &input) };
     }
 }
@@ -290,7 +362,7 @@ pub fn discard(index: usize) {
     if let Some(e) = entries.get_mut(index) {
         e.0.open = false;
         e.0.failed = true;
-        for w in [e.0.system.take(), e.0.mic.take()].into_iter().flatten() {
+        for w in [e.0.system.take(), e.0.mic.take(), e.0.own.take()].into_iter().flatten() {
             unsafe { w.writer.cancelWriting() };
             let _ = std::fs::remove_file(&w.path);
         }
@@ -302,6 +374,7 @@ pub fn discard(index: usize) {
 
 /// Finishes every open segment (recording stopped).
 pub fn end_all() {
+    crate::ownmic::stop();
     let n = lock(&ENTRIES).len();
     for i in 0..n {
         end(i);
@@ -332,7 +405,7 @@ pub fn take() -> Vec<Option<Side>> {
     let deadline = std::time::Instant::now() + Duration::from_secs(25);
     loop {
         let busy = lock(&ENTRIES).iter().any(|e| {
-            [&e.0.system, &e.0.mic].iter().any(|w| {
+            [&e.0.system, &e.0.mic, &e.0.own].iter().any(|w| {
                 w.as_ref().map(|w| unsafe { w.writer.status() == AVAssetWriterStatus::Writing }).unwrap_or(false)
             })
         });
@@ -352,7 +425,31 @@ pub fn take() -> Vec<Option<Side>> {
                         .then(|| Track { path: w.path.clone(), origin: w.origin })
                 })
             };
-            let side = Side { system: done(&e.system), mic: done(&e.mic), video_origin: e.video_origin };
+            let mut side = Side { system: done(&e.system), mic: done(&e.mic), video_origin: movie_origin(e.video_origin, &e.frames), mic_own: false };
+            // The backup microphone is only needed when the screen recorder's own
+            // microphone audio didn't arrive.
+            let own = if e.own_failed { None } else { done(&e.own) };
+            if let Some(own) = own {
+                #[cfg(debug_assertions)]
+                let prefer = std::env::var("CUECAST_DEBUG_PREFER_OWN_MIC").is_ok();
+                #[cfg(not(debug_assertions))]
+                let prefer = false;
+                if (side.mic.is_none() || prefer) && !e.failed {
+                    if let Some(m) = side.mic.take() {
+                        let _ = std::fs::remove_file(&m.path);
+                    }
+                    log::info!("microphone: using Cuecast's own recording (the screen recorder delivered none)");
+                    side.mic = Some(own);
+                    side.mic_own = true;
+                } else {
+                    let _ = std::fs::remove_file(&own.path);
+                }
+            }
+            if let Some(w) = &e.own {
+                if side.mic.as_ref().map(|m| m.path != w.path).unwrap_or(true) {
+                    let _ = std::fs::remove_file(&w.path);
+                }
+            }
             if e.failed {
                 // Partial side audio can't be trusted; fall back to the movie's mix.
                 for p in side.files() {

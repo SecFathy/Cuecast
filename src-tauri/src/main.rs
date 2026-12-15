@@ -5,6 +5,7 @@ mod capture;
 mod desktop;
 mod media;
 mod project;
+mod ownmic;
 mod sideaudio;
 mod native;
 
@@ -721,6 +722,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
                 }
             }
             Err(e) => {
+                ownmic::stop();
                 if let Some(dir) = project::dir_of(&path) {
                     let _ = std::fs::remove_dir_all(dir);
                 }
@@ -1027,22 +1029,35 @@ fn finalize_session(app: &AppHandle, (path, segments, cuts): (PathBuf, Vec<PathB
                         let _ = std::fs::copy(&f, std::path::Path::new(&dir).join(format!("side{}-{}", i + 1, f.file_name().and_then(|n| n.to_str()).unwrap_or("x").rsplit('.').nth(1).unwrap_or("x"))));
                     }
                 }
-                let pl = match media::align_side(seg, side) {
+                let mut pl = match media::align_side(seg, side) {
                     Ok(pl) => pl,
                     Err(e) => {
                         log::warn!("separate audio of part {}: {e}", i + 1);
                         continue;
                     }
                 };
-                if custom {
+                // The movie has no microphone audio (it came from Cuecast's own
+                // recorder): it must be mixed in, whatever the volumes.
+                if side.mic_own && !pl.iter().any(|p| p.kind == sideaudio::Source::System) {
+                    // No separate system audio: the movie's own audio is exactly that.
+                    pl.push(media::Placed { kind: sideaudio::Source::System, path: seg.clone(), offset: 0.0 });
+                }
+                if custom || side.mic_own {
                     match media::remix_audio(seg, &pl, sys_gain, mic_gain) {
-                        Ok(()) => log::info!("applied volumes to part {} (system {:.0}%, mic {:.0}%)", i + 1, sys_gain * 100.0, mic_gain * 100.0),
+                        Ok(()) => log::info!("mixed audio of part {} (system {:.0}%, mic {:.0}%{})", i + 1, sys_gain * 100.0, mic_gain * 100.0, if side.mic_own { ", own mic" } else { "" }),
                         Err(e) => {
-                            log::error!("volumes: {e}");
-                            let _ = capture::lock(&WARNING).get_or_insert("The volume settings couldn’t be applied, so the recording uses the original audio levels.".into());
+                            log::error!("audio mix: {e}");
+                            let msg = if side.mic_own {
+                                "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it."
+                            } else {
+                                "The volume settings couldn’t be applied, so the recording uses the original audio levels."
+                            };
+                            let _ = capture::lock(&WARNING).get_or_insert(msg.into());
                         }
                     }
                 }
+                // The movie's audio now holds the mix, so it no longer stands for system audio alone.
+                pl.retain(|p| p.path != *seg);
                 placed[i] = Some(pl);
             }
         }
@@ -1343,7 +1358,7 @@ fn recover_in(dir: &Path) -> (usize, usize) {
             || name.contains(".exporting.")
             || name == ".project.json.tmp"
             || name == ".cuecast-write-test"
-            || (name.starts_with('.') && (name.ends_with(".system.m4a") || name.ends_with(".mic.m4a")))
+            || (name.starts_with('.') && (name.ends_with(".system.m4a") || name.ends_with(".mic.m4a") || name.ends_with(".ownmic.m4a")))
         {
             let _ = std::fs::remove_file(&p); // incomplete temporary copies
             continue;

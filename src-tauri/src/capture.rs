@@ -132,6 +132,9 @@ define_class!(
             } else if kind == SCStreamOutputType::Microphone {
                 crate::sideaudio::Source::Mic
             } else {
+                if kind == SCStreamOutputType::Screen {
+                    crate::sideaudio::on_frame(stream as *const SCStream as usize, unsafe { buffer.presentation_time_stamp().seconds() });
+                }
                 return;
             };
             if unsafe { buffer.is_valid() && buffer.data_is_ready() } {
@@ -781,7 +784,7 @@ pub fn audio_sources() -> (bool, bool) {
 }
 
 /// Peak sample level (0…1) of an audio buffer (float or 16-bit PCM).
-unsafe fn peak_level(buf: &CMSampleBuffer) -> f32 {
+pub(crate) unsafe fn peak_level(buf: &CMSampleBuffer) -> f32 {
     let Some(fmt) = buf.format_description() else { return 0.0 };
     let asbd = objc2_core_media::CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
     if asbd.is_null() {
@@ -1212,6 +1215,23 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
             req.system_audio,
             wants_mic,
         );
+        // ScreenCaptureKit delivers no microphone audio from some devices while it
+        // also records system audio; a backup recording of the mic covers that.
+        crate::ownmic::stop();
+        if req.system_audio && wants_mic {
+            let mic = req.mic_id.clone().unwrap_or_default();
+            if let Err(e) = crate::ownmic::start(&mic) {
+                log::warn!("backup microphone recorder: {e}");
+            }
+        }
+        // Debug builds: act as if the screen recorder couldn't start the microphone.
+        #[cfg(debug_assertions)]
+        if std::env::var("CUECAST_DEBUG_SCK_MIC_FAILS").is_ok() && wants_mic {
+            config.setCaptureMicrophone(false);
+            if !crate::ownmic::is_running() && crate::ownmic::start(&req.mic_id.clone().unwrap_or_default()).is_err() {
+                crate::sideaudio::mic_dropped();
+            }
+        }
         let mut warning = None;
         let mut attempt = 0;
         let session = loop {
@@ -1245,8 +1265,17 @@ pub fn start(req: &RecordRequest, path: &Path, camera_window_id: Option<u32>) ->
             if code == ERR_MIC_START && wants_mic && attempt == 1 {
                 log::warn!("microphone failed to start; retrying without it");
                 config.setCaptureMicrophone(false);
-                crate::sideaudio::mic_dropped();
-                warning = Some("The microphone couldn’t be started, so this recording has no microphone audio. Check that it’s plugged in and allowed in System Settings.".to_string());
+                // Cuecast's own recorder can still record it.
+                let mic = req.mic_id.clone().unwrap_or_default();
+                if !crate::ownmic::is_running() {
+                    if let Err(e) = crate::ownmic::start(&mic) {
+                        log::warn!("backup microphone recorder: {e}");
+                    }
+                }
+                if !crate::ownmic::is_running() {
+                    crate::sideaudio::mic_dropped();
+                    warning = Some("The microphone couldn’t be started, so this recording has no microphone audio. Check that it’s plugged in and allowed in System Settings.".to_string());
+                }
                 continue;
             }
             return Err(msg);
