@@ -32,6 +32,9 @@ pub struct Project {
     /// True when every recorded audio source is kept separately in full, so
     /// exports can use other volumes.
     pub volumes_adjustable: bool,
+    /// The microphone could not be mixed into the video (it is only in
+    /// `microphone`), so every export has to add it.
+    pub mic_missing_in_video: bool,
     pub duration: f64,
     pub width: f64,
     pub height: f64,

@@ -16,7 +16,7 @@
   .spacer { flex: 1; height: 100%; }
   .bar button { height: 26px; min-width: 26px; padding: 0 6px; border-radius: 7px; border: none; background: transparent; color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 11px; font-weight: 600; }
   .bar button:hover { background: rgba(255,255,255,.12); }
-  .bar button.play { background: linear-gradient(135deg,#7c3aed,#ec4899); padding: 0 10px; }
+  .bar button.play { background: linear-gradient(135deg,#7c3aed,#8b5cf6); padding: 0 10px; }
   .bar svg { width: 14px; height: 14px; }
   .bar .val { font-size: 11px; color: rgba(255,255,255,.6); min-width: 26px; text-align: center; font-variant-numeric: tabular-nums; }
   .sep { width: 1px; height: 16px; background: rgba(255,255,255,.15); margin: 0 4px; }
@@ -28,11 +28,11 @@
   .content.mirror { transform-origin: center; }
   .content mark { background: none; color: #f9a8d4; }
   .guide { position: absolute; left: 10px; right: 10px; border-radius: 10px; pointer-events: none;
-    background: rgba(255,255,255,.06); border-top: 1px solid rgba(236,72,153,.35); border-bottom: 1px solid rgba(236,72,153,.35); }
+    background: rgba(255,255,255,.06); border-top: 1px solid rgba(139,92,246,.35); border-bottom: 1px solid rgba(139,92,246,.35); }
   .guide::before, .guide::after { content: ""; position: absolute; top: 50%; transform: translateY(-50%); border: 7px solid transparent; }
-  .guide::before { left: -10px; border-left-color: #ec4899; }
-  .guide::after { right: -10px; border-right-color: #ec4899; }
-  .progress { position: absolute; left: 0; bottom: 0; height: 3px; background: linear-gradient(90deg,#7c3aed,#ec4899,#fb923c); width: 0; transition: width .2s linear; }
+  .guide::before { left: -10px; border-left-color: #8b5cf6; }
+  .guide::after { right: -10px; border-right-color: #8b5cf6; }
+  .progress { position: absolute; left: 0; bottom: 0; height: 3px; background: linear-gradient(90deg,#7c3aed,#8b5cf6,#c084fc); width: 0; transition: width .2s linear; }
   .resize { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; z-index: 5; }
   .resize::after { content: ""; position: absolute; right: 5px; bottom: 5px; width: 7px; height: 7px; border-right: 2px solid rgba(255,255,255,.35); border-bottom: 2px solid rgba(255,255,255,.35); border-radius: 0 0 3px 0; }
   .end { position: absolute; inset: auto 0 14px 0; text-align: center; font-size: 11px; color: rgba(255,255,255,.5); opacity: 0; transition: opacity .3s; pointer-events: none; }

@@ -12,74 +12,73 @@
     <div class="drag" data-tauri-drag-region></div>
     <div class="brand" data-tauri-drag-region>
       <img src="assets/icon.png" alt="" />
-      <div>
-        <div class="name">Cuecast</div>
-        <div class="tag">Record · Teach · Share</div>
-      </div>
+      <div class="name">Cuecast</div>
     </div>
     <div class="nav-label">Studio</div>
     <button class="nav-item active" data-page="record"><i data-icon="record"></i>Record</button>
     <button class="nav-item" data-page="prompter"><i data-icon="script"></i>Teleprompter</button>
     <button class="nav-item" data-page="library"><i data-icon="film"></i>Library<span class="badge" id="libCount"></span></button>
-    <div class="nav-label">App</div>
-    <button class="nav-item" data-page="settings"><i data-icon="settings"></i>Settings</button>
+    <button class="nav-item" data-page="courses"><i data-icon="course"></i>Courses</button>
 
     <div class="sidebar-footer">
-      <div class="kbd-hint">
-        <div><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd> &nbsp;Start / stop</div>
-        <div><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>8</kbd> &nbsp;Pause / resume</div>
-        <div><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>0</kbd> &nbsp;Prompter play</div>
-      </div>
+      <button class="nav-item" data-page="settings"><i data-icon="settings"></i>Settings</button>
     </div>
   </aside>
 
   <main class="main">
-    <div class="topbar" data-tauri-drag-region></div>
+    <div class="topbar" data-tauri-drag-region><div class="topbar-title" id="pageTitle" data-tauri-drag-region>New Recording</div></div>
 
     <!-- ===================== RECORD ===================== -->
     <section class="page active" id="page-record">
-      <div class="page-head">
-        <div>
-          <h1>New recording</h1>
-          <p>Choose what to capture, then pick your camera and audio.</p>
-        </div>
-      </div>
+      <div class="rec-layout">
+        <div class="rec-main">
+          <div class="page-head">
+            <div>
+              <h1>Choose what to record</h1>
+              <p>Select a screen, window, or area.</p>
+            </div>
+          </div>
 
-      <div class="banner hidden" id="permBanner">
-        <i data-icon="alert"></i>
-        <div class="txt">
-          <b>Screen Recording permission is required</b>
-          <span>Allow Cuecast in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, then reopen the app.</span>
-        </div>
-        <button class="btn sm" id="permGrant">Open Settings</button>
-        <button class="btn sm" id="permRelaunch">Quit &amp; Reopen</button>
-      </div>
+          <div class="banner course-banner hidden" id="courseBanner">
+            <i data-icon="course"></i>
+            <div class="txt"><b>Course mode: <span id="courseBannerName" dir="auto"></span></b><span>You’ll name the tutorial when you stop. <span id="courseBannerWhere"></span></span></div>
+            <button class="btn sm" id="courseExit">Exit course mode</button>
+          </div>
 
-      <div class="grid-2">
-        <div>
-          <div class="mode-tabs">
-            <button class="mode" data-mode="display">
-              <div class="ic"><i data-icon="monitor"></i></div>
-              <div><div class="t">Full Screen</div><div class="d">An entire display</div></div>
-            </button>
-            <button class="mode" data-mode="window">
-              <div class="ic"><i data-icon="window"></i></div>
-              <div><div class="t">Window</div><div class="d">A single app window</div></div>
-            </button>
-            <button class="mode" data-mode="area">
-              <div class="ic"><i data-icon="crop"></i></div>
-              <div><div class="t">Area</div><div class="d">A custom region</div></div>
-            </button>
+          <div class="banner hidden" id="permBanner">
+            <i data-icon="alert"></i>
+            <div class="txt">
+              <b>Screen Recording permission is required</b>
+              <span>Allow Cuecast in System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, then reopen the app.</span>
+            </div>
+            <button class="btn sm" id="permGrant">Open Settings</button>
+            <button class="btn sm" id="permRelaunch">Quit &amp; Reopen</button>
+          </div>
+
+          <div class="mode-tabs" role="tablist" aria-label="What to record">
+            <button class="mode" data-mode="display" role="tab"><i data-icon="monitor"></i><span class="t">Full Screen</span></button>
+            <button class="mode" data-mode="window" role="tab"><i data-icon="window"></i><span class="t">Window</span></button>
+            <button class="mode" data-mode="area" role="tab"><i data-icon="crop"></i><span class="t">Area</span></button>
+          </div>
+
+          <!-- large preview of the selected display / window -->
+          <div class="stage" id="stage">
+            <div class="stage-img" id="stageImg"></div>
+            <div class="stage-ph" id="stagePh"><i data-icon="monitor"></i></div>
+            <span class="pill tl" id="stageName"></span>
+            <span class="pill tr"><i class="dot"></i>Preview</span>
           </div>
 
           <!-- display list -->
           <div id="srcDisplay">
+            <h3 class="sub-h">Displays</h3>
             <div class="sources" id="displayList"></div>
           </div>
 
           <!-- window list -->
           <div id="srcWindow" class="hidden">
             <div class="toolbar">
+              <h3 class="sub-h">Windows</h3>
               <div class="search"><i data-icon="search"></i><input type="search" id="winSearch" aria-label="Search windows" placeholder="Search windows…" /></div>
               <button class="btn" id="refreshWindows"><i data-icon="refresh"></i>Refresh</button>
             </div>
@@ -104,13 +103,17 @@
           </div>
         </div>
 
-        <!-- inputs -->
-        <div>
+        <!-- recording setup -->
+        <aside class="rec-side">
+          <h2 class="side-h">Recording setup</h2>
+
           <div class="card">
-            <div class="card-title"><i data-icon="camera"></i>Camera
-              <label class="switch" style="margin-left:auto"><input type="checkbox" id="camEnabled" aria-label="Camera" /><span></span></label>
+            <div class="opt-head">
+              <i data-icon="camera"></i>
+              <div class="label"><div class="t">Camera</div><div class="d" id="camOffHint">Add a camera overlay.</div></div>
+              <label class="switch"><input type="checkbox" id="camEnabled" aria-label="Camera" /><span></span></label>
             </div>
-            <div id="camOptions">
+            <div id="camOptions" class="opt-body">
               <select id="camSelect" aria-label="Camera device"></select>
               <div class="field">
                 <label>Shape</label>
@@ -129,25 +132,31 @@
                 <label class="switch"><input type="checkbox" id="camMirror" aria-label="Mirror camera" /><span></span></label>
               </div>
             </div>
-            <div class="muted" id="camOffHint" style="font-size:12px">Turn on to add a floating camera bubble to your video. Drag it anywhere.</div>
           </div>
 
           <div class="card">
-            <div class="card-title"><i data-icon="mic"></i>Microphone</div>
-            <select id="micSelect" aria-label="Microphone"></select>
-            <div class="meter-row" id="micMeterWrap">
-              <canvas id="micWave" aria-hidden="true"></canvas>
-              <button class="btn sm ghost" id="micTest" aria-label="Test microphone level">Test</button>
+            <div class="opt-head">
+              <i data-icon="mic"></i>
+              <div class="label"><div class="t">Microphone</div></div>
+              <label class="switch"><input type="checkbox" id="micOn" aria-label="Microphone" /><span></span></label>
             </div>
-            <div class="mic-status" id="micStatus" role="status" aria-live="polite"></div>
-            <div class="field vol-field" id="micVolWrap">
-              <label for="micVol">Microphone volume</label>
-              <div class="range-row"><input type="range" id="micVol" aria-label="Microphone volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="micVolVal"></span></div>
+            <div id="micOptions" class="opt-body">
+              <select id="micSelect" aria-label="Microphone"></select>
+              <div class="meter-row" id="micMeterWrap">
+                <canvas id="micWave" aria-hidden="true"></canvas>
+                <button class="link-btn" id="micTest" title="Check the microphone level">Test</button>
+              </div>
+              <div class="mic-status" id="micStatus" role="status" aria-live="polite"></div>
+              <div class="field vol-field" id="micVolWrap">
+                <label for="micVol">Input volume</label>
+                <div class="range-row"><input type="range" id="micVol" aria-label="Microphone volume" min="0" max="200" step="5" list="volTicks" /><span class="val" id="micVolVal"></span></div>
+              </div>
+              <div class="hint-row hidden" id="btHint">Bluetooth headsets (like AirPods) switch to lower-quality “call” audio while recording. A built-in or USB microphone sounds much better.</div>
             </div>
-            <div class="hint-row hidden" id="btHint">Bluetooth headsets (like AirPods) switch to lower-quality “call” audio while recording. A built-in or USB microphone sounds much better.</div>
             <div class="divider"></div>
-            <div class="row">
-              <div class="label"><div class="t">System audio</div><div class="d">Sound from apps &amp; browser</div></div>
+            <div class="opt-head">
+              <i data-icon="speaker"></i>
+              <div class="label"><div class="t">System Audio</div><div class="d">Sound from apps.</div></div>
               <label class="switch"><input type="checkbox" id="sysAudio" aria-label="System audio" /><span></span></label>
             </div>
             <div class="field vol-field" id="sysVolWrap">
@@ -158,33 +167,37 @@
             <div class="hint-row hidden" id="volHint">Volumes are applied when the recording is saved, so saving takes a few extra seconds. Double-click a slider to reset it to 100%.</div>
           </div>
 
-          <div class="card">
-            <div class="card-title"><i data-icon="sparkles"></i>Recording options</div>
-            <div class="row">
-              <div class="label"><div class="t">Hide desktop icons</div><div class="d">Restarts Finder briefly — finish any file copies first</div></div>
+          <div class="card list">
+            <div class="opt-head">
+              <i data-icon="eyeoff"></i>
+              <div class="label"><div class="t">Hide desktop icons</div><div class="d">Restarts Finder briefly</div></div>
               <label class="switch"><input type="checkbox" id="hideIcons" aria-label="Hide desktop icons" /><span></span></label>
             </div>
-            <div class="row">
-              <div class="label"><div class="t">Teleprompter</div><div class="d">Visible to you, invisible in video</div></div>
+            <div class="opt-head">
+              <i data-icon="type"></i>
+              <div class="label"><div class="t">Teleprompter</div><div class="d">Only you can see it</div></div>
               <label class="switch"><input type="checkbox" id="prompterOn" aria-label="Teleprompter" /><span></span></label>
             </div>
-            <div class="row">
+          </div>
+
+          <div class="card list">
+            <div class="opt-head plain">
               <div class="label"><div class="t">Quality</div><div class="d" id="qualityOut">—</div></div>
-              <select id="qualitySelect" aria-label="Quality preset" style="width:150px"></select>
+              <select id="qualitySelect" aria-label="Quality preset" class="compact"></select>
             </div>
-            <div class="row">
+            <div class="opt-head plain">
               <div class="label"><div class="t">Countdown</div></div>
               <div class="seg" id="countdownSeg">
                 <button data-v="0">Off</button><button data-v="3">3s</button><button data-v="5">5s</button>
               </div>
             </div>
           </div>
+        </aside>
+      </div>
 
-          <div class="record-wrap">
-            <button class="record-btn" id="recordBtn"><span class="dot"></span>Start Recording<span class="kb">⌘⇧9</span></button>
-            <div class="summary" id="summary"></div>
-          </div>
-        </div>
+      <div class="rec-bar">
+        <div class="summary" id="summary"></div>
+        <button class="record-btn" id="recordBtn"><span class="dot"></span>Start Recording<span class="kb" id="recordKb">⇧⌘9</span></button>
       </div>
     </section>
 
@@ -314,9 +327,10 @@
 
         <div class="section-title">Keyboard shortcuts</div>
         <div class="card">
-          <div class="row"><div class="label"><div class="t">Start / stop recording</div><div class="d">Press again during the countdown to cancel</div></div><span><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd></span></div>
-          <div class="row"><div class="label"><div class="t">Pause / resume recording</div><div class="d">Active only while recording · the paused part is left out</div></div><span><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>8</kbd></span></div>
-          <div class="row"><div class="label"><div class="t">Play / pause teleprompter</div><div class="d">Active only while recording</div></div><span><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>0</kbd></span></div>
+          <div class="row sc-row" data-action="record"><div class="label"><div class="t">Start / stop recording</div><div class="d">Works from any app · press again during the countdown to cancel</div></div><div class="sc-ctl"><button class="sc-reset" title="Restore default" aria-label="Restore the default shortcut for Start / stop recording"><i data-icon="refresh"></i></button><button class="sc-key" aria-label="Shortcut for Start / stop recording. Click to change."></button></div></div>
+          <div class="row sc-row" data-action="pause"><div class="label"><div class="t">Pause / resume recording</div><div class="d">Active only while recording · the paused part is left out</div></div><div class="sc-ctl"><button class="sc-reset" title="Restore default" aria-label="Restore the default shortcut for Pause / resume recording"><i data-icon="refresh"></i></button><button class="sc-key" aria-label="Shortcut for Pause / resume recording. Click to change."></button></div></div>
+          <div class="row sc-row" data-action="prompter"><div class="label"><div class="t">Play / pause teleprompter</div><div class="d">Active only while recording</div></div><div class="sc-ctl"><button class="sc-reset" title="Restore default" aria-label="Restore the default shortcut for Play / pause teleprompter"><i data-icon="refresh"></i></button><button class="sc-key" aria-label="Shortcut for Play / pause teleprompter. Click to change."></button></div></div>
+          <div class="sc-msg hidden" id="scMsg" role="status"></div>
           <div class="row"><div class="label"><div class="t">Teleprompter speed</div><div class="d">While the teleprompter is focused</div></div><span><kbd>↑</kbd> <kbd>↓</kbd> · <kbd>Space</kbd></span></div>
         </div>
         <div class="section-title">Support</div>
@@ -328,7 +342,68 @@
         <div class="muted" style="margin:18px 4px">Cuecast 1.0 · Built with Rust, Tauri &amp; ScreenCaptureKit</div>
       </div>
     </section>
+
+    <!-- ===================== COURSES ===================== -->
+    <section class="page" id="page-courses">
+      <div class="page-head">
+        <div><h1>Courses</h1><p>Record tutorials and keep them together by course.</p></div>
+        <button class="btn primary" id="csNew"><i data-icon="course"></i>New course</button>
+      </div>
+      <div class="card cs-drive" id="csDrive"></div>
+      <div class="card cs-setup hidden" id="csSetup">
+        <h3>Set up Google Drive</h3>
+        <p>You only do this once. Google requires each app to have its own client file.</p>
+        <ol>
+          <li>In Google Cloud, create a project and enable the <button class="link-btn" data-setup="drive">Google Drive API</button> and the <button class="link-btn" data-setup="picker">Google Picker API</button>.</li>
+          <li>Set up the <button class="link-btn" data-setup="consent">sign-in screen</button>, then publish it to production. While it’s in testing, Google signs you out every 7 days.</li>
+          <li>Create a <button class="link-btn" data-setup="client">client</button> of type <b>Desktop app</b> and download its JSON file.</li>
+        </ol>
+        <div class="cs-btns"><button class="btn primary" id="csImport"><i data-icon="folder"></i>Choose client file…</button> <button class="btn" id="csSetupClose">Close</button></div>
+      </div>
+      <div class="empty hidden" id="csEmpty">
+        <div class="ic"><i data-icon="course"></i></div>
+        <h3>No courses yet</h3>
+        <div>Create a course, then record its tutorials one by one.</div>
+        <button class="btn primary" id="csNew2" style="margin-top:16px">New course</button>
+      </div>
+      <div id="csList"></div>
+    </section>
   </main>
+</div>
+
+<!-- courses: new / edit -->
+<div class="overlay" id="courseForm">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cfTitle">
+    <h2 id="cfTitle"></h2>
+    <div class="field"><label for="cfName">Course name</label><input type="text" id="cfName" dir="auto" maxlength="150" /></div>
+    <div class="field"><label>Google Drive folder (optional)</label>
+      <div class="row cf-folder"><i data-icon="folder"></i><div class="label"><div class="t" id="cfFolder" dir="auto"></div><div class="d" id="cfAccount"></div></div><button class="btn sm ghost" id="cfClear">Remove</button><button class="btn sm" id="cfPick"></button></div></div>
+    <div class="form-error" id="cfError" role="alert"></div>
+    <div class="actions"><button class="btn" id="cfCancel">Cancel</button><button class="btn primary" id="cfSave"></button></div>
+  </div>
+</div>
+
+<!-- courses: recording from the Library -->
+<div class="overlay" id="coursePicker">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Choose a recording">
+    <h2>Choose a recording</h2>
+    <div class="pick-list" id="cpList"></div>
+    <div class="muted hidden" id="cpEmpty">Your Library is empty.</div>
+    <div class="actions"><button class="btn" id="cpCancel">Cancel</button></div>
+  </div>
+</div>
+
+<!-- courses: tutorial name -->
+<div class="overlay" id="lessonOverlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="lsCourse">
+    <div class="ex-head"><div class="ex-thumb" id="lsThumb"></div>
+      <div class="ex-headtext"><h2 id="lsCourse" dir="auto"></h2><div class="ex-sub" id="lsSub"></div></div></div>
+    <div class="field"><label for="lsName">Tutorial name</label><input type="text" id="lsName" dir="auto" maxlength="150" placeholder="For example: 01 - Introduction" /></div>
+    <div class="field"><label for="lsQuality">Quality</label><select id="lsQuality"></select></div>
+    <div class="ls-note" id="lsNote"></div>
+    <div class="form-error" id="lsError" role="alert"></div>
+    <div class="actions"><button class="btn" id="lsCancel">Not now</button><button class="btn primary" id="lsGo"><i data-icon="export"></i><span id="lsGoText"></span></button></div>
+  </div>
 </div>
 
 <!-- finished modal -->
@@ -402,5 +477,6 @@
 
 <script src="icons.js"></script>
 <script src="app.js"></script>
+<script src="courses.js"></script>
 </body>
 </html>

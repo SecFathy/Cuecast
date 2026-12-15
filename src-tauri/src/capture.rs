@@ -370,6 +370,9 @@ pub fn thumbnail(kind: &str, id: u32, max_width: f64) -> Result<String, String> 
         config.setWidth(((w * ratio) as usize).max(2));
         config.setHeight(((h * ratio) as usize).max(2));
         config.setShowsCursor(false);
+        // Fill the whole image even when it is larger than the source's pixels
+        // (non-Retina displays), instead of leaving the picture in one corner.
+        config.setScalesToFit(true);
     }
 
     let (tx, rx) = mpsc::channel::<Option<String>>();

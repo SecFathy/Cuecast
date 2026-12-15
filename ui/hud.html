@@ -19,7 +19,7 @@
   button svg { width: 17px; height: 17px; }
   button.stop { background: #ff453a; color: #fff; width: 38px; height: 38px; margin-left: 4px; }
   button.stop:hover { background: #ff5f55; }
-  button.on { color: #f0abfc; }
+  button.on { color: #c4b5fd; }
   body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-right: 6px; position: relative; }
   body.paused .dot::after { content: ""; position: absolute; left: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
   body.paused .time { animation: blink 1.2s steps(2, start) infinite; color: #ffd60a; }
@@ -75,8 +75,18 @@
   function setPaused(p) {
     document.body.classList.toggle('paused', p);
     $('pause').innerHTML = p ? RESUME_ICON : PAUSE_ICON;
-    $('pause').title = p ? 'Resume (⌘⇧8)' : 'Pause (⌘⇧8)';
+    const k = keys.pause ? ` (${keys.pause})` : '';
+    $('pause').title = (p ? 'Resume' : 'Pause') + k;
   }
+  let keys = {};
+  const applyKeys = (list) => {
+    for (const sc of list || []) keys[sc.action] = sc.label;
+    $('stop').title = 'Stop & save' + (keys.record ? ` (${keys.record})` : '');
+    $('pp').title = 'Play / pause teleprompter' + (keys.prompter ? ` (${keys.prompter})` : '');
+    setPaused(document.body.classList.contains('paused'));
+  };
+  invoke('get_shortcuts').then(applyKeys);
+  listen('shortcuts-changed', (e) => applyKeys(e.payload));
   setPaused(false);
   let pausing = false;
   $('pause').onclick = async () => {
@@ -148,7 +158,7 @@
         wctx.beginPath(); wctx.roundRect(x, 13 - h / 2, bw, h, bw / 2); wctx.fill();
       }
       const h = Math.max(2, m * 24);
-      wctx.fillStyle = paused ? 'rgba(255,214,10,.55)' : m > 0.963 ? '#ff453a' : m > 0.889 ? '#ffd60a' : '#f0abfc';
+      wctx.fillStyle = paused ? 'rgba(255,214,10,.55)' : m > 0.963 ? '#ff453a' : m > 0.889 ? '#ffd60a' : '#c4b5fd';
       wctx.beginPath(); wctx.roundRect(x, 13 - h / 2, bw, h, bw / 2); wctx.fill();
     }
   }

@@ -121,7 +121,9 @@ function renderQuality() {
 // ------------------------------------------------------------------ helpers
 const debounce = (fn, ms = 300) => {
   let t;
-  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+  d.cancel = () => clearTimeout(t);
+  return d;
 };
 
 async function save(patch) {
@@ -177,17 +179,27 @@ function bindSwitch(id, value, onChange) {
   return el;
 }
 
+/** Purple fill up to the slider thumb. */
+function paintRange(el) {
+  const min = Number(el.min || 0), max = Number(el.max || 100);
+  el.style.setProperty('--fill', (((Number(el.value) - min) / (max - min || 1)) * 100).toFixed(1) + '%');
+}
+function paintRanges() { $$('input[type=range]').forEach(paintRange); }
+document.addEventListener('input', (e) => { if (e.target.matches?.('input[type=range]')) paintRange(e.target); }, true);
+
 function bindRange(id, value, fmt, onInput) {
   const el = $('#' + id);
   const out = $('#' + id + 'Val');
   if (el.dataset.dragging === '1') return el; // don't fight the user mid-drag
   el.value = value;
+  paintRange(el);
   el.onpointerdown = () => (el.dataset.dragging = '1');
   el.onpointerup = el.onpointercancel = () => (el.dataset.dragging = '');
   el.onchange = () => (el.dataset.dragging = '');
   if (!el.dataset.upHooked) { el.dataset.upHooked = '1'; window.addEventListener('pointerup', () => (el.dataset.dragging = '')); }
   if (out) out.textContent = fmt(Number(value));
   const persist = debounce(onInput, 150);
+  el._cancelSave = persist.cancel;
   el.oninput = () => { if (out) out.textContent = fmt(Number(el.value)); persist(Number(el.value)); };
   return el;
 }
@@ -215,23 +227,30 @@ function pumpThumbs() {
 }
 
 // ------------------------------------------------------------------ navigation
+const PAGE_TITLES = { record: 'New Recording', prompter: 'Teleprompter', library: 'Library', courses: 'Courses', settings: 'Settings' };
 function go(page) {
+  $('#pageTitle').textContent = PAGE_TITLES[page] || 'Cuecast';
   $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.page === page));
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   if (page === 'library') loadLibrary();
   if (page === 'settings') renderSettings();
+  requestAnimationFrame(paintRanges);
   startMeter(false);
 }
 $$('.nav-item').forEach((n) => (n.onclick = () => go(n.dataset.page)));
 
 // ------------------------------------------------------------------ sources
 function setMode(mode, persist = true) {
-  $$('.mode').forEach((m) => m.classList.toggle('active', m.dataset.mode === mode));
+  $$('.mode').forEach((m) => {
+    m.classList.toggle('active', m.dataset.mode === mode);
+    m.setAttribute('aria-selected', String(m.dataset.mode === mode));
+  });
   $('#srcDisplay').classList.toggle('hidden', mode !== 'display');
   $('#srcWindow').classList.toggle('hidden', mode !== 'window');
   $('#srcArea').classList.toggle('hidden', mode !== 'area');
   if (persist) save({ mode });
   if (mode === 'area') renderArea();
+  renderStage();
 }
 $$('.mode').forEach((m) => (m.onclick = () => setMode(m.dataset.mode)));
 
@@ -276,7 +295,7 @@ function renderDisplays() {
     el.classList.add('active');
     save({ display_id: Number(el.dataset.id) });
   }));
-  sources.displays.forEach((d) => fillThumb('display', d.id, 420));
+  sources.displays.forEach((d) => fillThumb('display', d.id, 1280));
 }
 
 function fillThumb(kind, id, w) {
@@ -284,7 +303,38 @@ function fillThumb(kind, id, w) {
     if (!url) return;
     $$(`[data-thumb="${kind}:${id}"]`).forEach((t) => { t.style.backgroundImage = `url(${url})`; t.innerHTML = ''; });
     if (kind === 'display' && id === areaDisplayId()) $('#areaPreview').style.backgroundImage = `url(${url})`;
+    renderStage();
   });
+}
+
+// Large preview of the selected display or window.
+const stageCache = new Map();
+function renderStage() {
+  const stage = $('#stage');
+  if (!stage || !S.mode) return;
+  stage.classList.toggle('hidden', S.mode === 'area');
+  let key = null, name = '', ic = 'monitor';
+  if (S.mode === 'display') {
+    const d = sources.displays.find((x) => x.id === S.display_id);
+    if (d) { key = 'display:' + d.id; name = d.name; }
+  } else if (S.mode === 'window') {
+    const w = sources.windows.find((x) => x.id === S.window_id);
+    ic = 'window';
+    if (w) { key = 'window:' + w.id; name = w.app || w.title || 'Window'; }
+  }
+  $('#stageName').innerHTML = name ? icon(ic) + esc(name) : '';
+  const failed = !!key && stageCache.get(key) === 'none';
+  const url = key && !failed && (stageCache.get(key) || (S.mode === 'display' ? thumbs.get(key) : null));
+  if (key && !stageCache.has(key) && S.mode === 'window') {
+    // Window thumbnails in the list are small; fetch a sharper one for the preview.
+    stageCache.set(key, null);
+    invoke('thumbnail', { kind: 'window', id: Number(key.split(':')[1]), maxWidth: 1280 })
+      .then((u) => { stageCache.set(key, u || 'none'); renderStage(); })
+      .catch(() => { stageCache.set(key, 'none'); renderStage(); });
+  }
+  $('#stagePh').innerHTML = icon(ic) + `<span>${failed ? 'No preview available' : key ? 'Loading preview…' : S.mode === 'window' ? 'Choose a window below' : 'Choose a display below'}</span>`;
+  $('#stageImg').style.backgroundImage = url ? `url(${url})` : '';
+  stage.classList.toggle('has-img', !!url);
 }
 
 function renderWindows() {
@@ -314,6 +364,7 @@ function renderWindows() {
 $('#winSearch').oninput = debounce(renderWindows, 120);
 $('#refreshWindows').onclick = async () => {
   [...thumbs.keys()].filter((k) => k.startsWith('window:')).forEach((k) => thumbs.delete(k));
+  stageCache.clear();
   await loadSources();
   toast('Window list refreshed');
 };
@@ -332,7 +383,7 @@ function renderArea() {
   $('#areaDisplayName').textContent = disp ? `${disp.pixel_width} × ${disp.pixel_height}` : '';
   const url = disp && thumbs.get('display:' + disp.id);
   $('#areaPreview').style.backgroundImage = url ? `url(${url})` : '';
-  if (disp && !url) fillThumb('display', disp.id, 420);
+  if (disp && !url) fillThumb('display', disp.id, 1280);
   const a = S.area;
   const sel = $('#areaSel');
   if (a && disp && a.display_id === disp.id) {
@@ -374,7 +425,7 @@ function renderCameraOptions() {
 function paintCamEnabled() {
   $('#camEnabled').checked = !!S.camera_enabled;
   $('#camOptions').classList.toggle('hidden', !S.camera_enabled);
-  $('#camOffHint').classList.toggle('hidden', !!S.camera_enabled);
+  $('#camOffHint').textContent = S.camera_enabled ? 'A floating bubble you can drag anywhere.' : 'Add a camera overlay.';
 }
 $('#camEnabled').onchange = async (e) => {
   const on = e.target.checked;
@@ -437,8 +488,8 @@ function drawMicWave() {
   const step = w / WAVE_BARS, bw = Math.max(2, step - 2);
   for (let i = 0; i < WAVE_BARS; i++) {
     const v = waveHist[i];
-    const bh = Math.max(3, v * (h - 2));
-    g.fillStyle = v > 0.963 ? '#ff453a' : v > 0.889 ? '#ffd60a' : v > 0.02 ? '#30d158' : 'rgba(255,255,255,.14)';
+    const bh = Math.max(6, v * (h - 2));
+    g.fillStyle = v > 0.963 ? '#e5383b' : v > 0.889 ? '#f5b400' : v > 0.02 ? '#22b455' : '#ddd6ec';
     g.globalAlpha = 0.45 + 0.55 * (i / WAVE_BARS); // older bars fade
     g.beginPath(); g.roundRect(i * step + (step - bw) / 2, (h - bh) / 2, bw, bh, bw / 2); g.fill();
   }
@@ -462,9 +513,23 @@ async function startMeter(manual = false) {
     let constraints = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } };
     if (S.mic_id !== 'default') {
       const name = (devices.microphones.find((m) => m.id === S.mic_id) || {}).name;
-      const list = await navigator.mediaDevices.enumerateDevices();
-      const match = list.find((d) => d.kind === 'audioinput' && name && d.label && (d.label === name || d.label.includes(name) || name.includes(d.label)));
-      if (match) constraints.audio.deviceId = { exact: match.deviceId };
+      const find = (l) => l.find((d) => d.kind === 'audioinput' && name && d.label && (d.label === name || d.label.includes(name) || name.includes(d.label)));
+      let list = await navigator.mediaDevices.enumerateDevices();
+      if (!list.some((d) => d.kind === 'audioinput' && d.label)) {
+        // Device names are only available after the first microphone access.
+        const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+        probe.getTracks().forEach((t) => t.stop());
+        list = await navigator.mediaDevices.enumerateDevices();
+      }
+      if (gen !== meterGen) return; // superseded
+      const match = find(list);
+      if (!match) {
+        // Never show the level of a different (default) microphone.
+        $('#micTest').textContent = 'Test';
+        setMicStatus('Can’t check this microphone — is it connected?', 'bad');
+        return;
+      }
+      constraints.audio.deviceId = { exact: match.deviceId };
     }
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     if (gen !== meterGen) { stream.getTracks().forEach((t) => t.stop()); return; } // superseded
@@ -519,32 +584,57 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopM
 window.addEventListener('blur', () => { if (!meterTimer) stopMeter(); });
 window.addEventListener('focus', () => startMeter(false));
 window.addEventListener('resize', drawMicWave);
+// A microphone or camera was plugged in or out: refresh the lists and the meter.
+navigator.mediaDevices?.addEventListener('devicechange', debounce(async () => {
+  if (state !== 'idle') return;
+  try { devices = await invoke('list_devices'); } catch { return; }
+  renderMics();
+  renderCameraOptions();
+  renderVolumes();
+  renderSummary();
+  if (!meter.stream) startMeter(false);
+}, 600));
 $('#micTest').onclick = () => (meter.stream ? stopMeter() : startMeter(true));
 
 function renderMics() {
   const sel = $('#micSelect');
-  sel.innerHTML = `<option value="">No microphone</option><option value="default">System default</option>` +
+  sel.innerHTML = `<option value="default">System default</option>` +
     devices.microphones.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
-  sel.value = S.mic_id ?? '';
-  if (sel.value !== (S.mic_id ?? '')) {
+  // With the microphone off, the list keeps showing the one used last.
+  const want = S.mic_id || S.last_mic_id || 'default';
+  sel.value = want;
+  if (sel.value !== want) {
     // The saved microphone is no longer connected: really switch to the default one.
     sel.value = 'default';
-    save({ mic_id: 'default' });
+    save(S.mic_id ? { mic_id: 'default' } : { last_mic_id: 'default' });
   }
+  paintMicOn();
   const btHint = () => {
     const m = devices.microphones.find((d) => d.id === sel.value);
     $('#btHint').classList.toggle('hidden', !(m && m.bluetooth));
   };
   btHint();
-  sel.onchange = async () => { await save({ mic_id: sel.value }); btHint(); renderVolumes(); startMeter(micIsBluetooth()); };
+  sel.onchange = async () => { await save({ mic_id: sel.value, last_mic_id: sel.value }); paintMicOn(); btHint(); renderVolumes(); startMeter(micIsBluetooth()); };
 }
+function paintMicOn() {
+  $('#micOn').checked = !!S.mic_id;
+  $('#micOptions').classList.toggle('hidden', !S.mic_id);
+}
+$('#micOn').onchange = async (e) => {
+  const sel = $('#micSelect');
+  await save(e.target.checked ? { mic_id: sel.value || 'default' } : { mic_id: '', last_mic_id: S.mic_id || sel.value });
+  paintMicOn();
+  renderVolumes();
+  renderSummary();
+  startMeter(false);
+};
 
 // Separate volumes for the microphone and system audio (percent; 100 = as captured).
 function renderVolumes() {
   const pct = (v) => (v === 0 ? 'Muted' : numFmt(0).format(v) + '%');
   const bind = (id, key) => {
     const el = bindRange(id, S[key] ?? 100, pct, async (v) => { await save({ [key]: v }); volHint(); renderSummary(); });
-    el.ondblclick = async () => { el.value = 100; $('#' + id + 'Val').textContent = pct(100); await save({ [key]: 100 }); volHint(); renderSummary(); };
+    el.ondblclick = async () => { el._cancelSave?.(); el.value = 100; paintRange(el); $('#' + id + 'Val').textContent = pct(100); await save({ [key]: 100 }); volHint(); renderSummary(); };
   };
   bind('micVol', 'mic_volume');
   bind('sysVol', 'system_volume');
@@ -578,23 +668,24 @@ function renderSummary() {
   const el = $('#summary');
   if (!el || !S.mode) return;
   if ($('#qualityOut')) $('#qualityOut').textContent = outputLabel();
+  renderStage();
   const chips = [];
   if (S.mode === 'display') {
     const d = sources.displays.find((x) => x.id === S.display_id);
     chips.push([icon('monitor'), d ? d.name : 'Display', true]);
   } else if (S.mode === 'window') {
     const w = sources.windows.find((x) => x.id === S.window_id);
-    chips.push([icon('window'), w ? w.app : 'Pick a window', !!w]);
+    chips.push([icon('window'), w ? w.app : 'Pick a window', true]);
   } else {
-    chips.push([icon('crop'), S.area ? `${Math.round(S.area.width)}×${Math.round(S.area.height)} area` : 'Pick an area', !!S.area]);
+    chips.push([icon('crop'), S.area ? `${Math.round(S.area.width)}×${Math.round(S.area.height)} area` : 'Pick an area', true]);
   }
   chips.push([icon('camera'), 'Camera', !!S.camera_enabled]);
-  const mic = S.mic_id ? (S.mic_id === 'default' ? 'Mic' : (devices.microphones.find((m) => m.id === S.mic_id) || {}).name || 'Mic') : 'Mic';
+  const mic = S.mic_id ? (S.mic_id === 'default' ? 'Default mic' : (devices.microphones.find((m) => m.id === S.mic_id) || {}).name || 'Mic') : 'Mic';
   const vol = (v) => ((v ?? 100) === 100 ? '' : ' · ' + ((v ?? 100) === 0 ? 'muted' : numFmt(0).format(v) + '%'));
   chips.push([icon('mic'), mic + (S.mic_id ? vol(S.mic_volume) : ''), !!S.mic_id]);
   chips.push([icon('speaker'), 'System audio' + (S.system_audio ? vol(S.system_volume) : ''), !!S.system_audio]);
   if (prompterOpen) chips.push([icon('script'), 'Prompter', true]);
-  el.innerHTML = chips.map(([i, t, on]) => `<span class="chip ${on ? '' : 'off'}">${i}${esc(t)}</span>`).join('');
+  el.innerHTML = chips.map(([i, t, on]) => `<span class="chip ${on ? '' : 'off'}">${i}<span class="tx">${esc(t)}</span></span>`).join('');
 }
 
 /** Shows the main window (it may be hidden when started from the shortcut or menu bar). */
@@ -624,7 +715,7 @@ async function startRecordingInner() {
   }
   if (S.mic_id && (perms.microphone === 'denied' || perms.microphone === 'restricted')) {
     await surface(); go('record');
-    return showError('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or choose “No microphone”.');
+    return showError('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or turn the microphone off.');
   }
   if (S.camera_enabled && (perms.camera === 'denied' || perms.camera === 'restricted')) {
     await surface(); go('record');
@@ -926,7 +1017,7 @@ async function openExport(path) {
   const vol = (id, key) => {
     const el = bindRange(id, exp[key], pct, (v) => { exp[key] = v; });
     el.oninput = () => { exp[key] = Number(el.value); $('#' + id + 'Val').textContent = pct(exp[key]); };
-    el.ondblclick = () => { exp[key] = 100; el.value = 100; $('#' + id + 'Val').textContent = pct(100); };
+    el.ondblclick = () => { el._cancelSave?.(); exp[key] = 100; el.value = 100; paintRange(el); $('#' + id + 'Val').textContent = pct(100); };
   };
   vol('exMic', 'mic');
   vol('exSys', 'sys');
@@ -971,26 +1062,48 @@ $('#exGo').onclick = async () => {
   save({ export_preset: exp.preset, export_codec: exp.codec });
   $('#exBar').style.width = '0%'; $('#exPct').textContent = ''; $('#exStatus').textContent = 'Exporting…';
   exportView('run');
-  exp.running = true; exp.out = dest;
+  exp.running = true; exp.out = dest; exp.id = 0;
   try {
-    exp.id = await invoke('export_recording', { args: {
+    const id = await invoke('export_recording', { args: {
       path: exp.path, preset: exp.preset, hevc: exp.codec === 'hevc',
       mic_volume: plan.has_mic ? exp.mic / 100 : null,
       system_volume: plan.has_system ? exp.sys / 100 : null,
       dest,
     } });
+    exp.id = id;
+    // A quick copy can finish before its id arrives here: handle what came early.
+    const early = earlyExport.get(id);
+    earlyExport.clear();
+    if (early?.done) onExportDone(early.done);
+    else if (early?.progress) onExportProgress(early.progress);
   } catch (e) { exp.running = false; exportView('form'); showError(String(e)); }
 };
+const earlyExport = new Map();
+function stashEarly(kind, p) {
+  if (!exp.running || exp.id) return false;
+  const e = earlyExport.get(p.id) || {};
+  e[kind] = p;
+  earlyExport.set(p.id, e);
+  return true;
+}
 $('#exStop').onclick = () => { if (exp.id) invoke('cancel_export', { id: exp.id }); $('#exStatus').textContent = 'Cancelling…'; };
 listen('export-progress', (e) => {
   const p = e.payload || {};
+  if (stashEarly('progress', p)) return;
+  onExportProgress(p);
+});
+function onExportProgress(p) {
   if (p.id !== exp.id) return;
   const pc = Math.round((p.progress || 0) * 100);
   $('#exBar').style.width = pc + '%';
   $('#exPct').textContent = pc + '%';
-});
+}
 listen('export-done', (e) => {
   const p = e.payload || {};
+  if (stashEarly('done', p)) return;
+  onExportDone(p);
+});
+function onExportDone(p) {
   if (p.id !== exp.id) return;
   exp.running = false;
   if (p.cancelled) { exportView('form'); toast('Export cancelled'); return; }
@@ -1002,19 +1115,19 @@ listen('export-done', (e) => {
   $('#exReveal').onclick = () => invoke('open_export', { path: p.path, reveal: true });
   exportView('done');
   setTimeout(() => $('#exReveal').focus(), 50);
-});
+}
 
 listen('recording-state', (e) => {
   const p = e.payload || {};
   state = p.state === 'idle' ? 'idle' : p.state;
   if (p.state === 'recording') reachedRecording = true;
   // The waveform stops while recording (the recording bar shows live levels) and comes back after.
-  if (p.state !== 'idle') stopMeter(); else setTimeout(() => startMeter(false), 300);
+  if (p.state !== 'idle') { stopMeter(); stopListening(); } else setTimeout(() => startMeter(false), 300);
   $('#procOverlay').classList.toggle('show', p.state === 'processing');
   if (p.state === 'idle') {
     if (p.error) showError(p.error, reachedRecording && !p.finished ? 'Recording stopped: ' : '');
     if (p.warning) showError(p.warning);
-    if (p.finished) showDone(p.path);
+    if (p.finished) { if (!courseFinish(p.path)) showDone(p.path); }
     else if (p.discarded) toast('Recording discarded');
     else if (p.cancelled) toast('Recording cancelled');
     reachedRecording = false;
@@ -1039,10 +1152,125 @@ listen('settings-changed', (e) => {
   renderSummary();
 });
 
+// ------------------------------------------------------------------ keyboard shortcuts
+const SC_SYMBOLS = { Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Cmd: '⌘' };
+let shortcutList = [];
+let scListening = null; // { action, button }
+
+/** "⌘⇧9" → <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd> */
+function keysHtml(label) {
+  if (!label) return '<span class="off">Off</span>';
+  const parts = [];
+  let rest = label;
+  while (rest && '⌃⌥⇧⌘'.includes(rest[0])) { parts.push(rest[0]); rest = rest.slice(1); }
+  if (rest) parts.push(rest);
+  return parts.map((p) => `<kbd>${escapeHtml(p)}</kbd>`).join(' ');
+}
+function escapeHtml(t) { return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function renderShortcuts(list) {
+  if (list) shortcutList = list;
+  for (const sc of shortcutList) {
+    const row = $(`.sc-row[data-action="${sc.action}"]`);
+    if (row) {
+      row.classList.toggle('custom', !sc.is_default);
+      const btn = $('.sc-key', row);
+      if (!(scListening && scListening.button === btn)) btn.innerHTML = keysHtml(sc.label);
+      $('.sc-reset', row).title = `Restore default (${sc.default_label})`;
+    }
+    const hint = $(`[data-sc-hint="${sc.action}"]`);
+    if (hint) {
+      $('.keys', hint).innerHTML = keysHtml(sc.label);
+      hint.classList.toggle('off', !sc.label);
+    }
+    if (sc.action === 'record') {
+      const kb = $('#recordKb');
+      kb.textContent = sc.label;
+      kb.classList.toggle('hidden', !sc.label);
+    }
+  }
+}
+
+function scMessage(text, ok = false) {
+  const m = $('#scMsg');
+  m.textContent = text || '';
+  m.classList.toggle('ok', ok);
+  m.classList.toggle('hidden', !text);
+}
+
+function stopListening(restore = true) {
+  if (!scListening) return;
+  const { button } = scListening;
+  scListening = null;
+  button.classList.remove('listening');
+  invoke('suspend_shortcuts', { on: false });
+  if (restore) renderShortcuts();
+}
+
+function startListening(action, button) {
+  if (state !== 'idle') { scMessage('Shortcuts can be changed when you’re not recording.'); return; }
+  stopListening();
+  scListening = { action, button };
+  button.classList.add('listening');
+  button.innerHTML = 'Type shortcut<span class="hint">esc cancels · ⌫ turns off</span>';
+  scMessage('');
+  // Release the current shortcuts so pressing them is captured here instead.
+  invoke('suspend_shortcuts', { on: true });
+}
+
+async function applyShortcut(action, accel) {
+  try {
+    const list = await invoke('set_shortcut', { action, accel });
+    stopListening(false);
+    renderShortcuts(list);
+    const sc = list.find((x) => x.action === action);
+    scMessage(sc.label ? `Saved: ${sc.label}` : 'Shortcut turned off.', true);
+  } catch (err) {
+    // Stay in listening mode so another combination can be tried.
+    scMessage(String(err));
+    if (scListening && scListening.action === action) scListening.button.innerHTML = 'Try another<span class="hint">esc cancels</span>';
+  }
+}
+
+const MODIFIER_CODES = new Set(['MetaLeft', 'MetaRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'ControlLeft', 'ControlRight', 'CapsLock', 'Fn', 'FnLock', 'OSLeft', 'OSRight']);
+
+// Capture phase: while listening, every key goes to the recorder only.
+window.addEventListener('keydown', (e) => {
+  if (!scListening) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const mods = ['Ctrl', 'Alt', 'Shift', 'Cmd'].filter((m) => ({ Ctrl: e.ctrlKey, Alt: e.altKey, Shift: e.shiftKey, Cmd: e.metaKey })[m]);
+  if (MODIFIER_CODES.has(e.code)) {
+    // Show the modifiers held so far.
+    scListening.button.innerHTML = mods.length ? keysHtml(mods.map((m) => SC_SYMBOLS[m]).join('')) + ' <span class="hint">…</span>' : 'Type shortcut<span class="hint">esc cancels · ⌫ turns off</span>';
+    return;
+  }
+  if (!mods.length && e.code === 'Escape') { stopListening(); scMessage(''); return; }
+  if (!mods.length && (e.code === 'Backspace' || e.code === 'Delete')) { applyShortcut(scListening.action, ''); return; }
+  applyShortcut(scListening.action, [...mods, e.code].join('+'));
+}, true);
+window.addEventListener('keyup', (e) => { if (scListening) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+window.addEventListener('blur', () => stopListening());
+
+for (const row of $$('.sc-row')) {
+  const action = row.dataset.action;
+  $('.sc-key', row).addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    if (scListening && scListening.button === btn) { stopListening(); return; }
+    startListening(action, btn);
+  });
+  $('.sc-reset', row).addEventListener('click', () => { stopListening(); applyShortcut(action, null); });
+}
+document.addEventListener('click', (e) => {
+  if (scListening && !e.target.closest('.sc-ctl')) stopListening();
+});
+listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
+
 // ------------------------------------------------------------------ boot
 (async function boot() {
   hydrateIcons();
   S = await invoke('get_settings');
+  invoke('get_shortcuts').then(renderShortcuts);
   renderRecordPanel();
   renderQuality();
   renderPrompterControls();
@@ -1067,7 +1295,14 @@ listen('settings-changed', (e) => {
   invoke('take_pending_open').then(openProject);
   invoke('debug_ui').then(async (d) => {
     if (!d) return;
+    if (d.noanim) { const st = document.createElement('style'); st.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}'; document.head.appendChild(st); }
     if (d.page) go(d.page);
+    if (d.focus) setTimeout(() => $(d.focus)?.scrollIntoView({ block: 'center' }), 300);
+    if (d.click) d.click.split('|').forEach((c, i) => setTimeout(() => {
+      const [sel, value] = c.split(':=');
+      if (value !== undefined) $(sel).value = value; else if (sel[0] === '!') invoke(sel.slice(1)); else if (sel !== 'wait') $(sel)?.click();
+    }, 2500 + i * 1500));
+    if (d.click) setTimeout(() => { if (d.key) window.dispatchEvent(new KeyboardEvent('keydown', JSON.parse(d.key))); }, 2500);
     if (d.export) { const f = (await invoke('list_recordings'))[0]; if (f) openExport(f.path); }
   }).catch(() => {});
   // Startup problems / recovered recordings reported by the backend.

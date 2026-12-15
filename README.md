@@ -1,49 +1,216 @@
+<div align="center">
+
+<img src="docs/cover.jpg" alt="Cuecast: screen recording and teleprompter app" width="100%">
+
+<br><br>
+
+<img src="docs/icon.png" alt="" width="96">
+
 # Cuecast
 
-A modern macOS screen recorder built in **Rust** (Tauri 2 + ScreenCaptureKit), made for teachers and creators.
+**Record your screen. Read your script. Nobody sees the script.**
+
+A native macOS screen recorder for teachers and creators, with a teleprompter that never shows up in the video.
+
+![macOS 15+](https://img.shields.io/badge/macOS-15%2B-6d3ae8?style=for-the-badge&logo=apple&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-2021-1c1a24?style=for-the-badge&logo=rust&logoColor=white)
+![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?style=for-the-badge&logo=tauri&logoColor=white)
+![Universal](https://img.shields.io/badge/Apple_Silicon_%2B_Intel-universal-9b5cf6?style=for-the-badge)
+
+[Features](#features) · [Get started](#get-started) · [Course mode](#course-mode) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Build & release](#build--release)
+
+</div>
+
+---
+
+## Why Cuecast
+
+| | |
+|---|---|
+| **A hidden teleprompter** | Your script scrolls on screen while you talk. It is left out of the recording in every mode. |
+| **Sound you can fix later** | The microphone and system audio are kept as separate tracks. Change either volume when you export, without recording again. |
+| **Hard to lose a recording** | Long recordings are written in 5-minute chunks. After a crash or power loss, Cuecast recovers what was saved, so you lose at most the last chunk. |
+| **Built for courses** | Record a lesson, name it, and it's exported into its course, and uploaded to Google Drive if you want. |
 
 ## Features
 
-- **Record anything**: a full display, a single window, or a custom area (drag, resize, aspect presets 16:9 / 4:3 / 1:1 / 9:16).
-- **Camera bubble**: floating circle, rounded or wide shape, resizable, mirrored. Drag it anywhere. It is part of the video.
-- **Microphone**: pick any input device, with a live level meter. You can also turn the mic off.
-- **System audio**: on or off. When both are on, mic and system audio are mixed into a single AAC track.
-- **Hide desktop icons** while recording (off by default; it briefly restarts Finder). They are restored afterwards, including after a crash. To restore them by hand: `defaults delete com.apple.finder CreateDesktop; killall Finder`.
-- **Teleprompter** for teachers. It is **never captured** in the recording, in every mode.
-  - Smooth auto-scroll, a reading-guide line, adjustable speed, size, spacing, opacity and alignment, and mirror mode
-  - `**highlight**` words, Space to play/pause, ↑/↓ for speed, trackpad scroll, Home to restart
-  - Can start scrolling automatically when recording begins
-- Countdown (3 or 5 s), a floating recording HUD (timer, stop, restart, discard, prompter controls), and a menu-bar icon.
-- **Pause / resume** while recording (HUD button, menu bar, or **⌘⇧8**). Paused time is cut out of the final video, without re-encoding.
-- Global shortcuts: **⌘⇧9** start/stop (press again during the countdown to cancel) · **⌘⇧8** pause/resume · **⌘⇧0** play/pause the teleprompter. ⌘⇧8 and ⌘⇧0 are only claimed while recording.
-- **Quality presets** (Maximum, High, Balanced, Small, Custom) with a resolution cap (Native, 4K, 1440p, 1080p, 720p).
-- **Safe by design**:
-  - quitting (⌘Q, Dock, logout) during a recording saves it first
-  - long recordings are written in seamless 5-minute chunks, so a crash or power loss costs at most the last chunk; leftovers are recovered and joined on the next launch
-  - the Mac going to sleep, switching user or locking the screen pauses the recording
-  - recording stops safely when the disk is nearly full
-- **Every recording is a project** (`<Title>.cuecast`, one item in Finder): the video plus the microphone and system audio kept as separate tracks. Export it any time from the Library as **Original**, **High** (1080p), **Medium** (720p) or **Low** (540p), in H.264 (plays everywhere) or HEVC (smaller), with new mic / system-audio volumes. Double-click a project in Finder to export it.
-- **Live audio levels**: a waveform of your microphone on the Record page (with a "sounds good / too quiet / too loud" check) and in the recording bar, which warns if the mic goes silent.
-- **Separate volumes** for the microphone and system audio (0–200 %, or muted), in Record → Microphone.
-- **Window + camera** recordings follow the window when you move it (the bubble moves with it).
-- Only one copy of Cuecast runs at a time; the recording bar hands keyboard focus back to the app you're presenting.
-- Library with thumbnails, durations, play, reveal in Finder, and delete.
-- Output as MP4 or MOV, H.264 or HEVC, at 30 or 60 fps, at native Retina resolution, with an option to highlight clicks.
+### Record
 
-## Requirements
+- **A display, a window or an area**, with 16:9, 4:3, 1:1 and 9:16 presets for areas. Window recordings with the camera on follow the window when you move it.
+- **Camera bubble**: circle, rounded or wide, resizable and mirrored. Drag it anywhere; it's part of the video.
+- **Pause and resume** without re-encoding. Paused time is cut out of the final video.
+- **Recording bar** with timer, pause, stop, restart, discard and teleprompter controls, plus a menu bar icon and an optional 3 or 5 second countdown.
+- **Extras**: highlight clicks, show or hide the cursor, and hide desktop icons while you record.
 
-macOS 15 Sequoia or later (it uses `SCRecordingOutput` and ScreenCaptureKit microphone capture). Apple Silicon or Intel (universal build).
+### Teleprompter
 
-## Build & run
+<img src="docs/teleprompter.png" alt="The Teleprompter page, with a script editor and settings for text size, speed and spacing" width="100%">
+
+- Smooth automatic scrolling that can start with the recording, and a reading guide for the current line
+- Adjustable speed, size, spacing, opacity and alignment, plus mirrored text for glass rigs
+- `**highlight**` important words, and see the estimated speaking time as you write
+
+### Sound
+
+- **Microphone and system audio**, together or separately, each from 0 to 200 %
+- **Live levels** with a "sounds good / too quiet / too loud" check, and a warning if the microphone goes silent while recording
+- **Microphone backup** for devices, including the built-in MacBook microphone, that macOS can drop when system audio is on
+
+### Projects and export
+
+Every recording is a `.cuecast` project: one item in Finder that holds the video and its separate audio tracks. Export it as often as you like.
+
+| Export quality | Size |
+|---|---|
+| **Original** | Same as the recording |
+| **High** | Up to 1080p |
+| **Medium** | Up to 720p |
+| **Low** | Up to 540p |
+
+Choose H.264 to play anywhere, or HEVC for smaller files. Record at 30 or 60 fps, up to your display's native resolution.
+
+### Safe by design
+
+- Quitting or logging out saves the recording first
+- Sleep, screen lock or switching user pauses it
+- Recording stops safely when the disk is nearly full
+- Unfinished recordings are recovered and joined the next time you open Cuecast
+
+## Course mode
+
+<img src="docs/courses.png" alt="The Courses page, with one course uploaded to Google Drive and one saved on this Mac" width="100%">
+
+A separate space for tutorials. Recordings you make outside it work as usual.
+
+```mermaid
+flowchart LR
+    A[Create a course] --> B[Record a tutorial]
+    B --> C[Name it]
+    C --> D[Export]
+    D --> E[Saved on this Mac]
+    D -. signed in .-> F[Uploaded to the course's Drive folder]
+```
+
+**Google Drive is optional.** Without it, tutorials are saved on your Mac. With it, they also upload to the folder you choose, and interrupted uploads continue where they stopped. Cuecast can only use the folders you pick and the files it uploads, and your sign-in is kept in the macOS Keychain.
+
+<details>
+<summary><b>Set up Google Drive (once)</b></summary>
+
+<br>
+
+Google requires each app to have its own client file. The Courses page links to each step.
+
+1. In Google Cloud, create a project and enable the **Google Drive API** and the **Google Picker API**.
+2. Set up the sign-in screen and publish it to production. While it's in testing, Google signs you out every 7 days.
+3. Create a client of type **Desktop app**, download its JSON file, and choose it in **Courses**.
+
+To build the client in instead, set `CUECAST_GOOGLE_CLIENT_ID` and `CUECAST_GOOGLE_CLIENT_SECRET` when you build. Never commit the client file.
+
+</details>
+
+## Get started
+
+**You need** macOS 15 Sequoia or later, the [Rust toolchain](https://rustup.rs), Xcode Command Line Tools and the Tauri CLI.
+
+```bash
+xcode-select --install                        # if you don't have the tools yet
+cargo install tauri-cli --version "^2" --locked
+
+git clone https://github.com/SecFathy/Cuecast.git
+cd Cuecast/src-tauri
+cargo tauri dev
+```
+
+The first time you record, macOS asks for **Screen & System Audio Recording**, **Microphone** and **Camera** access. After you allow screen recording, quit and reopen Cuecast.
+
+## Shortcuts
+
+| Action | Default |
+|---|---|
+| Start or stop recording | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>9</kbd> |
+| Pause or resume | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>8</kbd> |
+| Play or pause the teleprompter | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>0</kbd> |
+
+Change or turn off any of them in **Settings → Keyboard shortcuts**. The pause and teleprompter shortcuts are only active while you record.
+
+In the teleprompter, <kbd>Space</kbd> plays or pauses, <kbd>↑</kbd> <kbd>↓</kbd> change the speed, and <kbd>Home</kbd> starts over.
+
+## How it works
+
+Cuecast is Rust talking directly to Apple's frameworks, with a small HTML, CSS and JavaScript interface and no web framework.
+
+```mermaid
+flowchart LR
+    S[Display, window or area] --> K[ScreenCaptureKit]
+    C[Camera bubble] --> K
+    A[Mic + system audio] --> K
+    T[Teleprompter] -. excluded .-x K
+    K --> H[5-minute chunks]
+    H --> P[.cuecast project]
+    P --> X[MP4 or MOV export]
+```
+
+<details>
+<summary><b>Technical details</b></summary>
+
+<br>
+
+| Piece | Implementation |
+|---|---|
+| Capture | `SCStream` + `SCRecordingOutput` writes directly to the movie file (hardware encoding) |
+| Excluding the teleprompter | `SCContentFilter(display:excludingApplications:[Cuecast] exceptingWindows:[camera])`, plus `NSWindowSharingNone` |
+| Area | `SCStreamConfiguration.sourceRect` at the display's native pixel scale |
+| Window + camera | the display is filtered to *only* the target window and the camera bubble, then cropped to the window |
+| Pause / resume | pausing removes the `SCRecordingOutput` (finalizing a segment) while the stream keeps running; resuming attaches a new one. On stop, segments are joined with `AVMutableComposition` + passthrough export |
+| Audio mix | `AVAssetReaderAudioMixOutput` → AAC, video passthrough (lossless, fast), only if a file contains more than one audio track |
+| Crash safety | every 5 min a second `SCStream` starts the next chunk while the first still records (~0.6 s overlap); the seam is found by cross-correlating the shared audio and snapped to the AAC packet grid (±10 ms) |
+| Volumes | `SCRecordingOutput` always writes one pre-mixed audio track, so when a volume isn't 100 % the same stream's separate system-audio and microphone buffers are also saved (hidden `.m4a` files). On save they're lined up with the movie by matching against its audio (sample-exact), mixed at the chosen volumes (soft limiter above 100 %) and the audio track is replaced; video is copied untouched. If anything fails the original mix is kept. No audio driver needed. |
+| Microphone backup | With system audio on, ScreenCaptureKit delivers no microphone audio from some devices (e.g. the built-in MacBook mic). Whenever system audio and a mic are both recorded, Cuecast also records the mic itself (`AVCaptureSession`, host clock) and, if the screen recorder's mic is missing, mixes that recording into the video, timed from the first video frame. It also rescues the mic when the screen recorder can't start it. |
+| Projects | `project.json` + `recording.mp4` + `microphone.m4a` / `system-audio.m4a`, each separate track joined across pauses and chunks so it lines up with the video (±2 ms). Export re-encodes with `AVAssetWriter` (size cap by orientation, never upscaled, bit rate scaled to the size), mixing the separate tracks when volumes change; "Original" with unchanged volumes is a plain copy. |
+| Window follow | when the window stops moving, the next chunk is aimed at its new frame (ScreenCaptureKit ends a recording output if a live stream is reconfigured) |
+| Desktop icons | Finder's `CreateDesktop` preference, restored on stop, on quit and on the next launch after a crash |
+| Courses | OAuth in the browser with PKCE and a loopback redirect, limited to `drive.file`; resumable uploads, one at a time; the refresh token is stored in the Keychain |
+
+</details>
+
+<details>
+<summary><b>Project layout</b></summary>
+
+<br>
+
+```
+src-tauri/src/
+  main.rs       app, windows, commands, menu bar, recording and export flow
+  capture.rs    ScreenCaptureKit engine: sources, thumbnails, recording
+  media.rs      AVFoundation: devices, permissions, audio mix, export
+  sideaudio.rs  separate microphone and system audio tracks
+  ownmic.rs     backup microphone recording
+  project.rs    .cuecast projects
+  courses.rs    course mode and Google Drive
+  shortcuts.rs  global keyboard shortcuts
+  native.rs     AppKit window helpers: overlay levels, capture exclusion
+  desktop.rs    hide and restore desktop icons
+ui/             main window, camera, teleprompter, recording bar, area, countdown
+scripts/        release and license tools
+```
+
+</details>
+
+## Build & release
 
 ```bash
 cd src-tauri
-cargo tauri dev          # run in development
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cargo tauri build --target universal-apple-darwin
-# → target/universal-apple-darwin/release/bundle/{macos/Cuecast.app, dmg/Cuecast_1.0.0_universal.dmg}
+cargo test
 ```
 
-### Releasing to other Macs
+The app and DMG are written to `target/universal-apple-darwin/release/bundle/`.
+
+<details>
+<summary><b>Releasing to other Macs</b></summary>
+
+<br>
 
 The default build is ad-hoc signed (hardened runtime + camera/microphone entitlements from
 `src-tauri/Cuecast.entitlements`). That is fine on your own Mac, but other Macs will block it, and
@@ -60,38 +227,39 @@ never share it. Without it you can't ship updates to existing installs.
 
 `scripts/gen-licenses.py` regenerates `THIRD_PARTY_LICENSES.txt` (bundled, shown in Settings → Support).
 
-### Logs
+</details>
 
-`~/Library/Logs/app.cuecast.recorder/Cuecast.log` (Settings → Support → Show Logs).
+<details>
+<summary><b>Headless test recordings (debug builds only)</b></summary>
 
-The first time you record, macOS asks for **Screen & System Audio Recording**, **Microphone** and **Camera** permission.
-After you grant Screen Recording, quit and reopen Cuecast.
+<br>
 
-Diagnostics (debug builds only; compiled out of release builds): `CUECAST_SELFTEST=display|window|area target/debug/cuecast` records 4 seconds headlessly and prints the result. Options: `CUECAST_SELFTEST_PAUSE=1` (pause/resume), `CUECAST_SELFTEST_QUIT=1` (quit while recording), `CUECAST_SELFTEST_RES=720` (quality cap), `CUECAST_SELFTEST_NOPROMPTER=1`.
+`CUECAST_SELFTEST=display|window|area target/debug/cuecast` records for 4 seconds and prints the result. These options are compiled out of release builds.
 
-## How it works
-
-| Piece | Implementation |
+| Option | Effect |
 |---|---|
-| Capture | `SCStream` + `SCRecordingOutput` writes directly to the movie file (hardware encoding) |
-| Excluding the teleprompter | `SCContentFilter(display:excludingApplications:[Cuecast] exceptingWindows:[camera])`, plus `NSWindowSharingNone` |
-| Area | `SCStreamConfiguration.sourceRect` at the display's native pixel scale |
-| Window + camera | the display is filtered to *only* the target window and the camera bubble, then cropped to the window |
-| Pause / resume | pausing removes the `SCRecordingOutput` (finalizing a segment) while the stream keeps running; resuming attaches a new one. On stop, segments are joined with `AVMutableComposition` + passthrough export |
-| Audio mix | `AVAssetReaderAudioMixOutput` → AAC, video passthrough (lossless, fast), only if a file contains more than one audio track |
-| Crash safety | every 5 min a second `SCStream` starts the next chunk while the first still records (~0.6 s overlap); the seam is found by cross-correlating the shared audio and snapped to the AAC packet grid (±10 ms) |
-| Volumes | `SCRecordingOutput` always writes one pre-mixed audio track, so when a volume isn't 100 % the same stream's separate system-audio and microphone buffers are also saved (hidden `.m4a` files). On save they're lined up with the movie by matching against its audio (sample-exact), mixed at the chosen volumes (soft limiter above 100 %) and the audio track is replaced; video is copied untouched. If anything fails the original mix is kept. No audio driver needed. |
-| Microphone backup | With system audio on, ScreenCaptureKit delivers no microphone audio from some devices (e.g. the built-in MacBook mic). Whenever system audio and a mic are both recorded, Cuecast also records the mic itself (`AVCaptureSession`, host clock) and, if the screen recorder's mic is missing, mixes that recording into the video, timed from the first video frame. It also rescues the mic when the screen recorder can't start it. |
-| Projects | `project.json` + `recording.mp4` + `microphone.m4a` / `system-audio.m4a`, each separate track joined across pauses and chunks so it lines up with the video (±2 ms). Export re-encodes with `AVAssetWriter` (size cap by orientation, never upscaled, bit rate scaled to the size), mixing the separate tracks when volumes change; "Original" with unchanged volumes is a plain copy. |
-| Window follow | when the window stops moving, the next chunk is aimed at its new frame (ScreenCaptureKit ends a recording output if a live stream is reconfigured) |
-| Desktop icons | Finder's `CreateDesktop` preference, restored on stop, on quit and on the next launch after a crash |
+| `CUECAST_SELFTEST_DIR=<folder>` | Keep test recordings and settings in their own folder |
+| `CUECAST_SELFTEST_PAUSE=1` | Pause and resume |
+| `CUECAST_SELFTEST_QUIT=1` | Quit while recording |
+| `CUECAST_SELFTEST_RES=720` | Limit the resolution |
+| `CUECAST_SELFTEST_NOPROMPTER=1` | Don't show the teleprompter |
 
-```
-src-tauri/src/
-  main.rs      app, windows, commands, tray, shortcuts, recording flow
-  capture.rs   ScreenCaptureKit engine (sources, thumbnails, recording)
-  media.rs     AVFoundation: devices, permissions, audio mix, video thumbnails
-  native.rs    AppKit window helpers (overlay levels, capture exclusion)
-  desktop.rs   hide/restore desktop icons
-ui/            index.html (studio), camera, prompter, hud, area, countdown, frame
-```
+</details>
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Screen recording is allowed but doesn't start | Quit and reopen Cuecast after allowing it |
+| Permissions are asked for again after an update | Expected with the default signing. A Developer ID build avoids it |
+| Desktop icons are still hidden | Reopen Cuecast, or run `defaults delete com.apple.finder CreateDesktop; killall Finder` |
+| Anything else | **Settings → Support → Show Logs**, or open `~/Library/Logs/app.cuecast.recorder/Cuecast.log` |
+
+## Acknowledgements
+
+Built with [Tauri](https://tauri.app) and [objc2](https://github.com/madsmtm/objc2). Licenses for the open-source software Cuecast uses are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
+
+<div align="center">
+<br>
+<sub>Made for people who teach.</sub>
+</div>
