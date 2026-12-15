@@ -2293,23 +2293,31 @@ fn main() {
                 let h = handle.clone();
                 std::thread::spawn(move || selftest(h, mode));
             }
-            // Debug: CUECAST_DEBUG_EXPORT_RUN="video|preset|hevc(0/1)|mic|system|dest"
+            // Debug: CUECAST_DEBUG_EXPORT_RUN="video|preset|hevc(0/1)|mic|system|dest",
+            // one export per line, timed (see scripts/bench-export.py).
             #[cfg(debug_assertions)]
             if let Ok(spec) = std::env::var("CUECAST_DEBUG_EXPORT_RUN") {
                 let h = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(1));
-                    let f: Vec<&str> = spec.split('|').collect();
-                    let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
                     let (tx, rx) = std::sync::mpsc::channel::<String>();
                     let tx = Mutex::new(tx);
                     h.listen("export-done", move |e| { let _ = capture::lock(&tx).send(e.payload().to_string()); });
-                    let r = export_recording(h.clone(), ExportArgs {
-                        path: f[0].into(), preset: f[1].into(), hevc: f.get(2) == Some(&"1"),
-                        mic_volume: num(3), system_volume: num(4), dest: f[5].into(),
-                    });
-                    eprintln!("[exporttest] started: {r:?}");
-                    eprintln!("[exporttest] done: {:?}", rx.recv_timeout(Duration::from_secs(300)));
+                    for line in spec.lines() {
+                        let f: Vec<&str> = line.split('|').collect();
+                        let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+                        let began = std::time::Instant::now();
+                        let r = export_recording(h.clone(), ExportArgs {
+                            path: f[0].into(), preset: f[1].into(), hevc: f.get(2) == Some(&"1"),
+                            mic_volume: num(3), system_volume: num(4), dest: f[5].into(),
+                        });
+                        eprintln!("[exporttest] started: {r:?}");
+                        if r.is_ok() {
+                            let done = rx.recv_timeout(Duration::from_secs(3600));
+                            eprintln!("[exporttest] seconds: {:.4}", began.elapsed().as_secs_f64());
+                            eprintln!("[exporttest] done: {done:?}");
+                        }
+                    }
                     h.exit(0);
                 });
             }

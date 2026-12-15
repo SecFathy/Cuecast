@@ -17,7 +17,7 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?style=for-the-badge&logo=tauri&logoColor=white)
 ![Universal](https://img.shields.io/badge/Apple_Silicon_%2B_Intel-universal-9b5cf6?style=for-the-badge)
 
-[Features](#features) · [Get started](#get-started) · [Course mode](#course-mode) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Build & release](#build--release)
+[Features](#features) · [Get started](#get-started) · [Course mode](#course-mode) · [Export speed](#export-speed) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Build & release](#build--release)
 
 </div>
 
@@ -68,6 +68,37 @@ Every recording is a `.cuecast` project: one item in Finder that holds the video
 | **Low** | Up to 540p |
 
 Choose H.264 to play anywhere, or HEVC for smaller files. Record at 30 or 60 fps, up to your display's native resolution.
+
+### Export speed
+
+How long a **60-second, 60 fps recording** takes to export on an Apple M5 Max:
+
+| Export | From 1080p | From 4K |
+|---|---|---|
+| **Original** | instant | instant |
+| **Original, new volumes** | 0.5 s (111×) | 0.8 s (71×) |
+| **High** (1080p) | 8.0 s (8×) | 7.9 s (8×) |
+| **High, new volumes** | 8.0 s (8×) | 8.0 s (8×) |
+| **Medium** (720p) | 4.1 s (15×) | 5.1 s (12×) |
+| **Low** (540p) | 4.0 s (15×) | 5.0 s (12×) |
+
+8× means eight times faster than playing the video. HEVC takes as long as H.264 at High. Changing volumes adds almost nothing, because the sound is mixed without touching the picture.
+
+<details>
+<summary><b>How it was measured, and how to run it on your Mac</b></summary>
+
+<br>
+
+```bash
+brew install ffmpeg
+scripts/bench-export.py --seconds 60 --runs 5
+```
+
+The script makes synthetic recordings (1080p60 H.264 and 4K60 HEVC, with microphone and system audio), exports them with the app's own export code, checks that each video is complete, and prints this table. It uses a temporary folder, so your recordings aren't touched.
+
+Results are the median of 5 runs on an M5 Max with 48 GB, macOS 27.2.1, on AC power. Other Macs will differ: High, Medium and Low depend mostly on the chip's video encoder. "Original" is instant when you export to the same disk.
+
+</details>
 
 ### Safe by design
 
@@ -191,7 +222,7 @@ src-tauri/src/
   native.rs     AppKit window helpers: overlay levels, capture exclusion
   desktop.rs    hide and restore desktop icons
 ui/             main window, camera, teleprompter, recording bar, area, countdown
-scripts/        release and license tools
+scripts/        release, license and benchmark tools
 ```
 
 </details>
