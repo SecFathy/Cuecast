@@ -2918,6 +2918,9 @@ fn main() {
             if at_login {
                 log::info!("opened at login; staying hidden");
             } else {
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
+                }
                 show_main(&handle);
             }
             #[cfg(debug_assertions)]
