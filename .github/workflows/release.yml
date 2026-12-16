@@ -1,0 +1,45 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (for example v1.0.0)"
+        required: true
+permissions:
+  contents: write
+jobs:
+  dmg:
+    runs-on: macos-15
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/registry
+            src-tauri/target
+          key: release-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - run: cargo tauri --version || cargo install tauri-cli --version "^2" --locked
+      - working-directory: src-tauri
+        run: cargo tauri build --target universal-apple-darwin --bundles app,dmg
+      - name: Publish the DMG
+        run: |
+          dmg=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
+          out="Cuecast-${TAG#v}-universal.dmg"
+          cp "$dmg" "$out"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$out" --clobber
+          else
+            gh release create "$TAG" "$out" --title "Cuecast ${TAG#v}" --generate-notes
+          fi

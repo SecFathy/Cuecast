@@ -142,7 +142,23 @@ To build the client in instead, set `CUECAST_GOOGLE_CLIENT_ID` and `CUECAST_GOOG
 
 ## Get started
 
-**You need** macOS 15 Sequoia or later, the [Rust toolchain](https://rustup.rs), Xcode Command Line Tools and the Tauri CLI.
+### Install
+
+**Download:** grab the latest `Cuecast-…-universal.dmg` from [Releases](https://github.com/SecFathy/Cuecast/releases), open it and drag Cuecast into Applications. Release builds that aren't notarized are blocked the first time you open them: open System Settings → Privacy & Security and click **Open Anyway** next to Cuecast.
+
+**Or build and install it in one step** (macOS 15 Sequoia or later). The script installs the Rust toolchain and the Tauri CLI if they're missing, builds Cuecast and puts it in /Applications:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SecFathy/Cuecast/main/scripts/install.sh | bash
+```
+
+From a clone, run `scripts/install.sh`. Run it again to update.
+
+Either way, Cuecast then opens from Launchpad, Spotlight or the Dock.
+
+### Run from source
+
+**You need macOS 15 Sequoia or later, the [Rust toolchain](https://rustup.rs), Xcode Command Line Tools and the Tauri CLI.
 
 ```bash
 xcode-select --install                        # if you don't have the tools yet
