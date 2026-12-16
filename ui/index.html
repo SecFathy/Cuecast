@@ -281,8 +281,17 @@
         <div class="section-title">General</div>
         <div class="card">
           <div class="row">
-            <div class="label"><div class="t">Open at login</div><div class="d">Starts in the menu bar when you log in to your Mac</div></div>
+            <div class="label"><div class="t">Open at login</div><div class="d" id="openAtLoginHint">Opens hidden when you log in to your Mac</div></div>
+            <button class="btn sm hidden" id="openLoginItems">Open Login Items</button>
             <label class="switch"><input type="checkbox" id="openAtLogin" aria-label="Open at login" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">Show in menu bar</div><div class="d" id="showMenuBarHint">Cuecast’s icon in the menu bar</div></div>
+            <label class="switch"><input type="checkbox" id="showMenuBar" aria-label="Show in menu bar" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label"><div class="t">Show in Dock</div><div class="d" id="showDockHint">Cuecast’s icon in the Dock</div></div>
+            <label class="switch"><input type="checkbox" id="showDock" aria-label="Show in Dock" /><span></span></label>
           </div>
         </div>
 

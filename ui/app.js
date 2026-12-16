@@ -215,8 +215,9 @@ function loadThumb(kind, id, width = 360) {
     pumpThumbs();
   });
 }
+let mainShown = false;
 function pumpThumbs() {
-  while (thumbActive < 3 && thumbQueue.length) {
+  while (mainShown && thumbActive < 3 && thumbQueue.length) {
     const job = thumbQueue.shift();
     thumbActive++;
     invoke('thumbnail', { kind: job.kind, id: job.id, maxWidth: job.width })
@@ -897,17 +898,76 @@ async function renderSettings() {
   renderQuality();
   bindSwitch('showCursor', S.show_cursor, (v) => save({ show_cursor: v }));
   bindSwitch('showClicks', S.show_clicks, (v) => save({ show_clicks: v }));
-  const atLogin = await invoke('get_open_at_login').catch(() => false);
-  const loginEl = bindSwitch('openAtLogin', atLogin, async (v) => {
-    try {
-      loginEl.checked = await invoke('set_open_at_login', { enabled: v });
-    } catch (e) {
-      loginEl.checked = !v;
-      toast('Couldn’t change Open at login: ' + e, 'err', 8000);
-    }
-  });
+  renderPresence();
+  await refreshLoginState();
   renderPermissions();
 }
+
+// ------------------------------------------------------------------ open at login, menu bar and Dock
+const LOGIN_HINTS = {
+  on: 'Opens hidden when you log in to your Mac',
+  off: 'Opens hidden when you log in to your Mac',
+  approval: 'Needs your approval in System Settings → General → Login Items',
+};
+let loginBusy = false;
+let loginFailed = false;
+function paintLoginState(st) {
+  $('#openAtLogin').checked = st === 'on';
+  $('#openAtLoginHint').textContent = LOGIN_HINTS[st] || LOGIN_HINTS.off;
+  $('#openLoginItems').classList.toggle('hidden', st !== 'approval' && !loginFailed);
+}
+async function refreshLoginState() {
+  if (loginBusy) return;
+  const st = await invoke('get_open_at_login').catch(() => 'off');
+  if (!loginBusy) paintLoginState(st);
+}
+$('#openAtLogin').onchange = async (e) => {
+  const el = e.target;
+  loginBusy = true;
+  el.disabled = true;
+  let st;
+  try {
+    st = await invoke('set_open_at_login', { enabled: el.checked });
+    loginFailed = false;
+  } catch (err) {
+    loginFailed = true;
+    st = await invoke('get_open_at_login').catch(() => 'off');
+    toast('Couldn’t change Open at login. ' + err, 'err', 9000);
+  } finally {
+    loginBusy = false;
+    el.disabled = false;
+  }
+  paintLoginState(st);
+};
+$('#openLoginItems').onclick = () => invoke('open_login_items');
+listen('open-at-login', (e) => { if (!loginBusy) paintLoginState(String(e.payload)); });
+listen('login-error', (e) => {
+  loginFailed = true;
+  go('settings');
+  toast('Couldn’t change Open at login. ' + e.payload, 'err', 9000);
+});
+window.addEventListener('focus', refreshLoginState);
+
+function renderPresence() {
+  const menuBar = S.show_in_menu_bar !== false;
+  const dock = S.show_in_dock !== false;
+  $('#showMenuBar').checked = menuBar;
+  $('#showDock').checked = dock;
+  $('#showMenuBar').disabled = menuBar && !dock;
+  $('#showDock').disabled = dock && !menuBar;
+  $('#showMenuBarHint').textContent = menuBar && !dock ? 'Stays on while Cuecast is hidden from the Dock' : 'Cuecast’s icon in the menu bar';
+  $('#showDockHint').textContent = dock && !menuBar ? 'Stays on while Cuecast is hidden from the menu bar' : 'Cuecast’s icon in the Dock';
+}
+async function setPresence(menuBar, dock) {
+  try {
+    S = await invoke('set_presence', { menuBar, dock });
+  } catch (err) {
+    toast(String(err), 'err');
+  }
+  renderPresence();
+}
+$('#showMenuBar').onchange = (e) => setPresence(e.target.checked, S.show_in_dock !== false);
+$('#showDock').onchange = (e) => setPresence(S.show_in_menu_bar !== false, e.target.checked);
 $('#outReveal').onclick = () => invoke('open_output_dir');
 $('#outChange').onclick = async () => {
   let dir = null;
@@ -1152,11 +1212,11 @@ listen('area-selected', async (e) => {
 });
 listen('prompter-visibility', (e) => { prompterOpen = !!e.payload; if (!prompterOpen) prompterPlaying = false; paintPrompterButtons(); });
 listen('prompter-status', (e) => { prompterPlaying = !!(e.payload && e.payload.playing); paintPrompterButtons(); });
-listen('open-at-login', (e) => { $('#openAtLogin').checked = !!e.payload; });
 listen('settings-changed', (e) => {
   const patch = e.payload.patch || {};
   S = e.payload.settings;
   if ('camera_enabled' in patch) paintCamEnabled();
+  if ('show_in_menu_bar' in patch || 'show_in_dock' in patch) renderPresence();
   if ('camera_shape' in patch || 'camera_size' in patch || 'camera_mirror' in patch) renderRecordPanel();
   if (patch.prompter && !('text' in patch.prompter)) renderPrompterControls();
   renderSummary();
@@ -1292,8 +1352,6 @@ listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
   if (perms.screen) await loadSources();
   else { renderDisplays(); renderSummary(); }
   loadLibrary();
-  startMeter(false);
-  checkUpdates(false);
   const openProject = (m) => {
     if (!m) return;
     invoke('take_pending_open'); // handled now
@@ -1315,12 +1373,20 @@ listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
     if (d.click) setTimeout(() => { if (d.key) window.dispatchEvent(new KeyboardEvent('keydown', JSON.parse(d.key))); }, 2500);
     if (d.export) { const f = (await invoke('list_recordings'))[0]; if (f) openExport(f.path); }
   }).catch(() => {});
-  // Startup problems / recovered recordings reported by the backend.
-  setTimeout(async () => {
-    for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);
-    loadLibrary();
-  }, 1500);
-  if (S.camera_enabled) invoke('open_camera').catch(() => {});
+  const firstShown = () => {
+    if (mainShown) return;
+    mainShown = true;
+    pumpThumbs();
+    startMeter(false);
+    checkUpdates(false);
+    setTimeout(async () => {
+      for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);
+      loadLibrary();
+    }, 1500);
+    if (S.camera_enabled) invoke('open_camera').catch(() => {});
+  };
+  await listen('main-shown', firstShown);
+  if (await invoke('main_window_shown').catch(() => true)) firstShown();
   window.addEventListener('focus', async () => {
     const p = await invoke('get_permissions');
     $('#permBanner').classList.toggle('hidden', !!p.screen);
