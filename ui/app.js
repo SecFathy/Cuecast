@@ -897,6 +897,15 @@ async function renderSettings() {
   renderQuality();
   bindSwitch('showCursor', S.show_cursor, (v) => save({ show_cursor: v }));
   bindSwitch('showClicks', S.show_clicks, (v) => save({ show_clicks: v }));
+  const atLogin = await invoke('get_open_at_login').catch(() => false);
+  const loginEl = bindSwitch('openAtLogin', atLogin, async (v) => {
+    try {
+      loginEl.checked = await invoke('set_open_at_login', { enabled: v });
+    } catch (e) {
+      loginEl.checked = !v;
+      toast('Couldn’t change Open at login: ' + e, 'err', 8000);
+    }
+  });
   renderPermissions();
 }
 $('#outReveal').onclick = () => invoke('open_output_dir');
@@ -1143,6 +1152,7 @@ listen('area-selected', async (e) => {
 });
 listen('prompter-visibility', (e) => { prompterOpen = !!e.payload; if (!prompterOpen) prompterPlaying = false; paintPrompterButtons(); });
 listen('prompter-status', (e) => { prompterPlaying = !!(e.payload && e.payload.playing); paintPrompterButtons(); });
+listen('open-at-login', (e) => { $('#openAtLogin').checked = !!e.payload; });
 listen('settings-changed', (e) => {
   const patch = e.payload.patch || {};
   S = e.payload.settings;

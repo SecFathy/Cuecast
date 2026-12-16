@@ -4,6 +4,7 @@
 mod capture;
 mod courses;
 mod desktop;
+mod login;
 mod media;
 mod native;
 mod ownmic;
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
@@ -756,6 +757,31 @@ fn set_tray_recording(app: &AppHandle, recording: bool) {
 
 static TRAY_RECORD_ITEM: Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>> = Mutex::new(None);
 static TRAY_PAUSE_ITEM: Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>> = Mutex::new(None);
+static TRAY_LOGIN_ITEM: Mutex<Option<capture::SendBox<CheckMenuItem<tauri::Wry>>>> =
+    Mutex::new(None);
+
+fn sync_tray_login() {
+    let item = capture::lock(&TRAY_LOGIN_ITEM)
+        .as_ref()
+        .map(|i| i.0.clone());
+    if let Some(item) = item {
+        let _ = item.set_checked(login::is_enabled());
+    }
+}
+
+#[tauri::command]
+fn get_open_at_login() -> bool {
+    login::is_enabled()
+}
+
+#[tauri::command]
+fn set_open_at_login(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let result = login::set_enabled(enabled);
+    sync_tray_login();
+    let on = login::is_enabled();
+    let _ = app.emit("open-at-login", on);
+    result.map(|_| on)
+}
 
 fn set_tray_paused(_app: &AppHandle, paused: bool) {
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
@@ -2406,6 +2432,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         true,
         None::<&str>,
     )?;
+    let at_login = CheckMenuItem::with_id(
+        app,
+        "tray-login",
+        "Open at Login",
+        true,
+        login::is_enabled(),
+        None::<&str>,
+    )?;
+    *TRAY_LOGIN_ITEM.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some(capture::SendBox(at_login.clone()));
     let quit = MenuItem::with_id(app, "tray-quit", "Quit Cuecast", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -2417,6 +2453,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             &show,
             &folder,
             &PredefinedMenuItem::separator(app)?,
+            &at_login,
             &quit,
         ],
     )?;
@@ -2439,6 +2476,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             }
             "tray-show" => show_main(app),
             "tray-folder" => open_output_dir(app.clone()),
+            "tray-login" => {
+                if let Err(e) = set_open_at_login(app.clone(), !login::is_enabled()) {
+                    log::warn!("open at login: {e}");
+                }
+            }
             "tray-quit" => graceful_quit(app),
             _ => {}
         })
@@ -2736,6 +2778,12 @@ fn main() {
                 }
             });
 
+            if login::launched_at_login() {
+                log::info!("opened at login; staying in the menu bar");
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             if let Ok(tray) = build_tray(&handle) {
                 *app.state::<AppState>().tray.lock().unwrap_or_else(|p| p.into_inner()) = Some(tray);
             }
@@ -2852,6 +2900,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_open_at_login,
+            set_open_at_login,
             courses::courses_state,
             courses::course_import_client,
             courses::course_sign_in,
