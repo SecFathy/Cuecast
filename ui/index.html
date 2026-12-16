@@ -266,6 +266,7 @@
           <button class="btn" id="libFolder"><i data-icon="folder"></i>Open Folder</button>
         </div>
       </div>
+      <div class="yt-list hidden" id="ytUploads"><div class="section-title">YouTube uploads</div><div class="card" id="ytRows"></div></div>
       <div class="lib-grid" id="libGrid"></div>
       <div class="empty hidden" id="libEmpty">
         <div class="ic"><i data-icon="film"></i></div>
@@ -350,16 +351,6 @@
         <button class="btn primary" id="csNew"><i data-icon="course"></i>New course</button>
       </div>
       <div class="card cs-drive" id="csDrive"></div>
-      <div class="card cs-setup hidden" id="csSetup">
-        <h3>Set up Google Drive</h3>
-        <p>You only do this once. Google requires each app to have its own client file.</p>
-        <ol>
-          <li>In Google Cloud, create a project and enable the <button class="link-btn" data-setup="drive">Google Drive API</button> and the <button class="link-btn" data-setup="picker">Google Picker API</button>.</li>
-          <li>Set up the <button class="link-btn" data-setup="consent">sign-in screen</button>, then publish it to production. While it’s in testing, Google signs you out every 7 days.</li>
-          <li>Create a <button class="link-btn" data-setup="client">client</button> of type <b>Desktop app</b> and download its JSON file.</li>
-        </ol>
-        <div class="cs-btns"><button class="btn primary" id="csImport"><i data-icon="folder"></i>Choose client file…</button> <button class="btn" id="csSetupClose">Close</button></div>
-      </div>
       <div class="empty hidden" id="csEmpty">
         <div class="ic"><i data-icon="course"></i></div>
         <h3>No courses yet</h3>
@@ -445,8 +436,23 @@
       </div>
       <div class="actions">
         <button class="btn" id="exCancel">Cancel</button>
+        <button class="btn" id="exYoutube"><i data-icon="youtube"></i>YouTube…</button>
         <button class="btn primary" id="exGo"><i data-icon="export"></i>Export…</button>
       </div>
+    </div>
+    <div id="exYt" class="hidden">
+      <div class="field"><label for="ytChannel">Channel</label>
+        <div class="yt-channel"><select id="ytChannel"></select><button class="btn sm" id="ytAdd"></button><button class="btn sm ghost" id="ytRemove" aria-label="Remove this channel" title="Remove this channel"><i data-icon="trash"></i></button></div>
+        <div class="yt-hint" id="ytHint"></div></div>
+      <div class="field"><label for="ytTitle">Title <span class="count" id="ytTitleCount"></span></label><input type="text" id="ytTitle" dir="auto" /></div>
+      <div class="field"><label for="ytDesc">Description <span class="count" id="ytDescCount"></span></label><textarea id="ytDesc" dir="auto" rows="4"></textarea></div>
+      <div class="yt-cols">
+        <div class="field"><label for="ytPrivacy">Who can watch</label><select id="ytPrivacy"><option value="private">Only you (Private)</option><option value="unlisted">With the link (Unlisted)</option><option value="public">Everyone (Public)</option></select></div>
+        <div class="field"><label for="ytKids">Made for kids?</label><select id="ytKids"><option value="">Choose…</option><option value="no">No</option><option value="yes">Yes</option></select></div>
+      </div>
+      <div class="ls-note" id="ytNote"></div>
+      <div class="form-error" id="ytError" role="alert"></div>
+      <div class="actions"><button class="btn" id="ytBack">Back</button><button class="btn primary" id="ytGo"><i data-icon="youtube"></i>Upload to YouTube</button></div>
     </div>
     <div id="exRun" class="hidden">
       <div class="ex-progress"><div id="exBar"></div></div>
@@ -464,6 +470,22 @@
   </div>
 </div>
 
+<!-- Google: one-time setup, shared by Courses and YouTube -->
+<div class="overlay" id="googleSetup">
+  <div class="modal cs-setup" role="dialog" aria-modal="true" aria-labelledby="gsTitle">
+    <h2 id="gsTitle">Set up Google</h2>
+    <p>You only do this once. Google requires each app to have its own client file.</p>
+    <ol>
+      <li>In Google Cloud, create a project and enable what you’ll use:
+        <ul><li>YouTube: <button class="link-btn" data-setup="youtube">YouTube Data API v3</button></li>
+        <li>Courses: <button class="link-btn" data-setup="drive">Google Drive API</button> and <button class="link-btn" data-setup="picker">Google Picker API</button></li></ul></li>
+      <li>Set up the <button class="link-btn" data-setup="consent">sign-in screen</button>, then publish it to production. While it’s in testing, Google signs you out every 7 days.</li>
+      <li>Create a <button class="link-btn" data-setup="client">client</button> of type <b>Desktop app</b> and download its JSON file.</li>
+    </ol>
+    <div class="actions"><button class="btn" id="csSetupClose">Close</button><button class="btn primary" id="csImport"><i data-icon="folder"></i>Choose client file…</button></div>
+  </div>
+</div>
+
 <!-- processing -->
 <div class="overlay" id="procOverlay">
   <div class="processing">
@@ -478,5 +500,6 @@
 <script src="icons.js"></script>
 <script src="app.js"></script>
 <script src="courses.js"></script>
+<script src="youtube.js"></script>
 </body>
 </html>

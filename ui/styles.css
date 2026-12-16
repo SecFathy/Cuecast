@@ -476,8 +476,9 @@ input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offs
 /* ---------- Courses ---------- */
 .course-banner { background: var(--accent-soft); border-color: rgba(124, 58, 237, .3); }
 .course-banner > svg { color: var(--accent); }
-.cs-setup { padding: 20px 22px; max-width: 720px; }
-.cs-setup h3 { font-size: 16px; }
+.modal.cs-setup { width: 540px; }
+.modal.cs-setup p { word-break: normal; }
+.cs-setup ul { margin: 2px 0 0 18px; }
 .cs-setup p { color: var(--text-2); margin-top: 4px; }
 .cs-setup ol { margin: 14px 0 18px 20px; color: var(--text-2); line-height: 1.7; }
 .cs-setup li + li { margin-top: 6px; }
@@ -519,8 +520,20 @@ input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offs
 .pick .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick .d { color: var(--text-3); font-size: 12px; white-space: nowrap; }
 @media (max-width: 1080px) { .course-head .acc { display: none; } }
-#csSetup, #csDrive { margin-bottom: 16px; }
+#csDrive { margin-bottom: 16px; }
 .cs-drive .row + .row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
 .cs-drive .links { display: flex; gap: 16px; margin-top: 10px; }
 .cs-drive .links .link-btn { font-size: 12.5px; padding: 0; }
-.cs-btns { display: flex; align-items: center; gap: 8px; }
+
+/* ---------- YouTube ---------- */
+.yt-channel { display: flex; gap: 8px; align-items: center; }
+.yt-channel select { flex: 1; min-width: 0; }
+.yt-hint { color: var(--text-3); font-size: 12px; margin-top: 6px; }
+.yt-hint:empty { display: none; }
+.yt-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#exYt textarea { width: 100%; resize: vertical; min-height: 76px; max-height: 220px; user-select: text; -webkit-user-select: text; }
+#exYt .count { float: right; color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+#exYt .count.over { color: #c02626; font-weight: 600; }
+#exYt .actions { margin-top: 0; }
+.yt-list { margin-bottom: 16px; }
+.yt-list .section-title { margin-top: 0; }

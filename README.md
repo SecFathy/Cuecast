@@ -70,6 +70,16 @@ Every recording is a `.cuecast` project: one item in Finder that holds the video
 
 Choose H.264 to play anywhere, or HEVC for smaller files. Record at 30 or 60 fps, up to your display's native resolution.
 
+### Publish to YouTube
+
+In the export window, press **YouTube…**, choose the channel, write the title and description, and choose who can watch. Cuecast exports the recording, uploads it and shows the progress in the Library.
+
+- Add as many channels as you like. Google signs in one at a time and asks which one to use.
+- New uploads start as **Private** unless you change it.
+- Interrupted uploads continue where they stopped, even after quitting.
+
+It needs the one-time [Google setup](#google-setup).
+
 ### Export speed
 
 How long a **60-second, 60 fps recording** takes to export on an Apple M5 Max:
@@ -125,16 +135,20 @@ flowchart LR
 
 **Google Drive is optional.** Without it, tutorials are saved on your Mac. With it, they also upload to the folder you choose, and interrupted uploads continue where they stopped. Cuecast can only use the folders you pick and the files it uploads, and your sign-in is kept in the macOS Keychain.
 
+### Google setup
+
 <details>
-<summary><b>Set up Google Drive (once)</b></summary>
+<summary><b>One-time setup for Google Drive and YouTube</b></summary>
 
 <br>
 
-Google requires each app to have its own client file. The Courses page links to each step.
+Google requires each app to have its own client file. Cuecast links to each step when you first sign in.
 
-1. In Google Cloud, create a project and enable the **Google Drive API** and the **Google Picker API**.
+1. In Google Cloud, create a project and enable the **YouTube Data API v3** for YouTube, and the **Google Drive API** and **Google Picker API** for courses.
 2. Set up the sign-in screen and publish it to production. While it's in testing, Google signs you out every 7 days.
-3. Create a client of type **Desktop app**, download its JSON file, and choose it in **Courses**.
+3. Create a client of type **Desktop app**, download its JSON file, and choose it in Cuecast.
+
+Until Google has verified your project, its sign-in page shows a warning for YouTube. YouTube allows 100 uploads a day per project.
 
 To build the client in instead, set `CUECAST_GOOGLE_CLIENT_ID` and `CUECAST_GOOGLE_CLIENT_SECRET` when you build. Never commit the client file.
 
@@ -201,7 +215,7 @@ flowchart LR
 | Projects | `project.json` + `recording.mp4` + `microphone.m4a` / `system-audio.m4a`, each separate track joined across pauses and chunks so it lines up with the video (±2 ms). Export re-encodes with `AVAssetWriter` (size cap by orientation, never upscaled, bit rate scaled to the size), mixing the separate tracks when volumes change; "Original" with unchanged volumes is a plain copy. |
 | Window follow | when the window stops moving, the next chunk is aimed at its new frame (ScreenCaptureKit ends a recording output if a live stream is reconfigured) |
 | Desktop icons | Finder's `CreateDesktop` preference, restored on stop, on quit and on the next launch after a crash |
-| Courses | OAuth in the browser with PKCE and a loopback redirect, limited to `drive.file`; resumable uploads, one at a time; the refresh token is stored in the Keychain |
+| Google Drive and YouTube | OAuth in the browser with PKCE and a loopback redirect; Drive is limited to `drive.file`, YouTube to `youtube.upload` and `youtube.readonly`; resumable uploads, one at a time; refresh tokens are stored in the Keychain |
 
 </details>
 
@@ -219,6 +233,8 @@ src-tauri/src/
   ownmic.rs     backup microphone recording
   project.rs    .cuecast projects
   courses.rs    course mode and Google Drive
+  youtube.rs    publishing to YouTube
+  google.rs     shared Google sign-in and resumable uploads
   shortcuts.rs  global keyboard shortcuts
   native.rs     AppKit window helpers: overlay levels, capture exclusion
   desktop.rs    hide and restore desktop icons

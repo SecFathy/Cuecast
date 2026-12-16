@@ -5,7 +5,6 @@ let activeCourse = null;   // course being recorded for (course mode is on)
 let recordingCourse = null; // course the current recording was started for
 let editCourse = null;     // course dialog: { id, folder }
 let lesson = null;         // tutorial dialog: { course, path, plan, preset }
-let setupOpen = false;     // Google setup steps are shown
 let signingIn = false;     // waiting for the browser
 const courseProgress = new Map();
 
@@ -43,12 +42,11 @@ listen('course-saved', (e) => toast(`“${e.payload.name}” is saved on this Ma
 // ------------------------------------------------------------------ Google Drive (optional)
 function renderDrive() {
   const { configured, built_in, accounts, expired } = courses;
-  $('#csSetup').classList.toggle('hidden', !setupOpen);
   const row = (title, text, buttons) => `<div class="row"><div class="label"><div class="t">${title}</div><div class="d">${text}</div></div>${buttons}</div>`;
   const signIn = (label, account = '', cls = '') => `<button class="btn sm ${cls}" data-drive="signin" data-account="${esc(account)}" ${signingIn ? 'disabled' : ''}>${label}</button>`;
   let html;
   if (signingIn) html = row('Continue in your browser', 'Sign in with Google there, then come back to Cuecast', '<button class="btn sm" data-drive="stop">Cancel</button>');
-  else if (!accounts.length) html = row('Google Drive (optional)', 'Sign in to upload tutorials to a Drive folder. Without it, they’re saved on this Mac.', configured ? signIn('Sign in with Google') : setupOpen ? '' : '<button class="btn sm" data-drive="setup">Sign in with Google</button>');
+  else if (!accounts.length) html = row('Google Drive (optional)', 'Sign in to upload tutorials to a Drive folder. Without it, they’re saved on this Mac.', configured ? signIn('Sign in with Google') : '<button class="btn sm" data-drive="setup">Sign in with Google</button>');
   else html = accounts.map((a) => (expired.includes(a)
     ? row(esc(a), '<span class="bad">Your sign-in has expired</span>', signIn('Sign in again', a, 'primary'))
     : row(esc(a), 'Signed in to Google Drive. Cuecast can only use the folders you choose and the files it uploads.', ''))
@@ -61,7 +59,7 @@ function renderDrive() {
   $$('#csDrive [data-drive]').forEach((b) => (b.onclick = () => driveAction(b.dataset.drive, b.dataset.account || null, b)));
 }
 async function driveAction(act, account, b) {
-  if (act === 'setup') { setupOpen = true; renderDrive(); }
+  if (act === 'setup') openGoogleSetup();
   else if (act === 'stop') invoke('course_pick_cancel');
   else if (act === 'client') importClient();
   else if (act === 'signin') {
@@ -186,7 +184,7 @@ function courseFinish(path) {
 // ------------------------------------------------------------------ new / edit course
 const hideCourseOverlays = () => {
   if ($('#courseForm').classList.contains('show')) invoke('course_pick_cancel');
-  ['#courseForm', '#coursePicker', '#lessonOverlay'].forEach((o) => $(o).classList.remove('show'));
+  ['#courseForm', '#coursePicker', '#lessonOverlay', '#googleSetup'].forEach((o) => $(o).classList.remove('show'));
 };
 function openCourseForm(c) {
   editCourse = { id: c?.id || null, folder: c?.folder || null, picking: false };
@@ -296,17 +294,17 @@ $('#lsName').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && !$(
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCourseOverlays(); });
 
 // ------------------------------------------------------------------ Google setup
-$$('#csSetup [data-setup]').forEach((b) => (b.onclick = () => invoke('course_open_setup', { page: b.dataset.setup }).catch((e) => showError(String(e)))));
+const openGoogleSetup = () => $('#googleSetup').classList.add('show');
+$$('#googleSetup [data-setup]').forEach((b) => (b.onclick = () => invoke('course_open_setup', { page: b.dataset.setup }).catch((e) => showError(String(e)))));
 $('#csImport').onclick = () => importClient();
-$('#csSetupClose').onclick = () => { setupOpen = false; renderDrive(); };
+$('#csSetupClose').onclick = () => $('#googleSetup').classList.remove('show');
 async function importClient() {
   const path = await window.__TAURI__.dialog.open({ title: 'Choose the Google client file', multiple: false, filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (!path) return;
   try {
     await invoke('course_import_client', { path });
-    setupOpen = false;
-    renderDrive();
-    toast('Google Drive is set up. You can sign in now.');
+    $('#googleSetup').classList.remove('show');
+    toast('Google is set up. You can sign in now.');
   } catch (e) { showError(String(e)); }
 }
 

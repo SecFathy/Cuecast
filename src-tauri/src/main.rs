@@ -4,12 +4,14 @@
 mod capture;
 mod courses;
 mod desktop;
+mod google;
 mod media;
 mod native;
 mod ownmic;
 mod project;
 mod shortcuts;
 mod sideaudio;
+mod youtube;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -2775,10 +2777,15 @@ fn main() {
             // Only start/stop is global all the time; pause and prompter keys are
             // claimed while recording (see shortcuts.rs).
             courses::init(&courses::settings_dir(&handle));
+            youtube::init(&courses::settings_dir(&handle));
             if let Some(msg) = shortcuts::init(&handle, &json!({ "shortcuts": setting(&handle, "shortcuts") })) {
                 add_notice(msg);
             }
             refresh_shortcut_labels(&handle);
+            #[cfg(debug_assertions)]
+            if std::env::var("CUECAST_DEBUG_YOUTUBE").is_ok() {
+                youtube::debug_run(handle.clone());
+            }
             #[cfg(debug_assertions)]
             if std::env::var("CUECAST_DEBUG_COURSE").is_ok() {
                 courses::debug_run(handle.clone());
@@ -2867,6 +2874,14 @@ fn main() {
             courses::course_open,
             courses::course_open_setup,
             courses::course_disconnect,
+            youtube::youtube_state,
+            youtube::youtube_add_channel,
+            youtube::youtube_remove_channel,
+            youtube::youtube_publish,
+            youtube::youtube_retry,
+            youtube::youtube_cancel,
+            youtube::youtube_dismiss,
+            youtube::youtube_open,
             get_settings,
             set_settings,
             list_sources,

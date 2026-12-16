@@ -992,6 +992,7 @@ let exp = { plan: null, path: '', id: 0, running: false, out: '' };
 function closeExport() { $('#exportOverlay').classList.remove('show'); }
 function exportView(which) {
   $('#exForm').classList.toggle('hidden', which !== 'form');
+  $('#exYt').classList.toggle('hidden', which !== 'yt');
   $('#exRun').classList.toggle('hidden', which !== 'run');
   $('#exDone').classList.toggle('hidden', which !== 'done');
 }
