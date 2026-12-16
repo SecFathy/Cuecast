@@ -231,6 +231,8 @@ pub struct DisplayInfo {
     pub pixel_width: i64,
     pub pixel_height: i64,
     pub is_main: bool,
+    pub builtin: bool,
+    pub number: usize,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -293,6 +295,8 @@ pub fn list_sources() -> Result<Sources, String> {
                 pixel_width: (f.size.width * scale).round() as i64,
                 pixel_height: (f.size.height * scale).round() as i64,
                 is_main: id == main_id,
+                builtin,
+                number: if builtin { 0 } else { i + 1 },
             });
         }
     }

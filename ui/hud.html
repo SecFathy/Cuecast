@@ -20,11 +20,11 @@
   button.stop { background: #ff453a; color: #fff; width: 38px; height: 38px; margin-inline-start: 4px; }
   button.stop:hover { background: #ff5f55; }
   button.on { color: #c4b5fd; }
-  body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-right: 6px; position: relative; }
-  body.paused .dot::after { content: ""; position: absolute; left: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
+  body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-inline-end: 6px; position: relative; }
+  body.paused .dot::after { content: ""; position: absolute; inset-inline-start: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
   body.paused .time { animation: blink 1.2s steps(2, start) infinite; color: #ffd60a; }
   @keyframes blink { to { opacity: .35; } }
-  .state { font-size: 10px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #ffd60a; margin-inline-start: -4px; display: none; }
+  .state { white-space: nowrap; font-size: 10px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #ffd60a; margin-inline-start: -4px; display: none; }
   body.paused .state { display: block; }
   button.pause { background: rgba(255,255,255,.1); }
   button.armed { background: #ff453a !important; color: #fff !important; animation: armpulse .9s ease-in-out infinite; }

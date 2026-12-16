@@ -68,7 +68,7 @@ function sourcePixels() {
 function outputLabel() {
   const src = sourcePixels();
   const fps = Number(S.fps) || 60;
-  if (!src) return I18N.ltr(`${tr(RES_LABEL[S.resolution || 'native'])} · ${fps} fps`);
+  if (!src) return `${tr(RES_LABEL[S.resolution || 'native'])} · ${I18N.ltr(`${fps} fps`)}`;
   const [w, h] = fitResolution(src[0], src[1], S.resolution || 'native');
   return I18N.ltr(`${src[2] ? '≈ ' : ''}${even(w)} × ${even(h)} · ${fps} fps`);
 }
@@ -108,7 +108,7 @@ function renderQuality() {
       </button>`).join('') + `
       <div class="preset custom ${q === 'custom' ? 'on' : ''}" role="radio" aria-checked="${q === 'custom'}">
         <div class="t">${tr('Custom')}</div>
-        <div class="d">${q === 'custom' ? I18N.ltr(`${tr(RES_LABEL[S.resolution || 'native'])} · ${S.fps} fps · ${S.codec === 'hevc' ? 'HEVC' : 'H.264'}`) : tr('Change any setting below')}</div>
+        <div class="d">${q === 'custom' ? `${tr(RES_LABEL[S.resolution || 'native'])} · ${I18N.ltr(`${S.fps} fps · ${S.codec === 'hevc' ? 'HEVC' : 'H.264'}`)}` : tr('Change any setting below')}</div>
       </div>`;
     $$('.preset[data-k]', grid).forEach((b) => (b.onclick = () => applyPreset(b.dataset.k)));
     $('#resSelect').value = String(S.resolution || 'native');
@@ -158,6 +158,7 @@ function fmtDate(ms) {
   return d.toLocaleDateString(I18N.locale, { month: 'short', day: 'numeric' }) + (I18N.lang === 'ar' ? '، ' : ', ') +
     d.toLocaleTimeString(I18N.locale, { hour: 'numeric', minute: '2-digit' });
 }
+const displayName = (d) => (d.builtin ? tr('Built-in Display') : d.number ? tr('Display {n}', { n: d.number }) : d.name);
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
 function bindSeg(el, current, onPick) {
@@ -286,7 +287,7 @@ function renderDisplays() {
       <div class="thumb" data-thumb="display:${d.id}"><div class="ph">${icon('monitor')}</div></div>
       <div class="check">${icon('check')}</div>
       <div class="meta"><div style="min-width:0">
-        <div class="name">${esc(d.name)}${d.is_main ? ' · ' + tr('Main') : ''}</div>
+        <div class="name">${esc(displayName(d))}${d.is_main ? ' · ' + tr('Main') : ''}</div>
         <div class="sub">${I18N.ltr(`${d.pixel_width} × ${d.pixel_height}`)}</div>
       </div></div>
     </button>`).join('');
@@ -316,7 +317,7 @@ function renderStage() {
   let key = null, name = '', ic = 'monitor';
   if (S.mode === 'display') {
     const d = sources.displays.find((x) => x.id === S.display_id);
-    if (d) { key = 'display:' + d.id; name = d.name; }
+    if (d) { key = 'display:' + d.id; name = displayName(d); }
   } else if (S.mode === 'window') {
     const w = sources.windows.find((x) => x.id === S.window_id);
     ic = 'window';
@@ -375,7 +376,7 @@ function areaDisplayId() { return (S.area && S.area.display_id) || S.display_id;
 function renderArea() {
   const holder = $('#areaDisplays');
   const did = areaDisplayId();
-  holder.innerHTML = sources.displays.map((d) => `<button data-v="${d.id}">${esc(d.name)}</button>`).join('');
+  holder.innerHTML = sources.displays.map((d) => `<button data-v="${d.id}">${esc(displayName(d))}</button>`).join('');
   bindSeg(holder, did, (v) => {
     save({ display_id: Number(v), area: null }).then(renderArea);
   });
@@ -394,7 +395,7 @@ function renderArea() {
     sel.style.height = (a.height / disp.height) * 100 + '%';
     const scale = disp.pixel_width / disp.width;
     $('#areaSize').textContent = I18N.ltr(`${Math.round(a.width * scale)} × ${Math.round(a.height * scale)}`);
-    $('#areaSub').textContent = tr('Starts at {x}, {y} on {name}', { x: Math.round(a.x), y: Math.round(a.y), name: disp.name });
+    $('#areaSub').textContent = tr('Starts at {x}, {y} on {name}', { x: Math.round(a.x), y: Math.round(a.y), name: displayName(disp) });
     $('#pickArea').innerHTML = icon('crop') + tr('Change area');
   } else {
     sel.classList.add('hidden');
@@ -406,7 +407,7 @@ function renderArea() {
 $('#pickArea').onclick = () => invoke('select_area', { displayId: areaDisplayId() ?? null }).catch((e) => toast(String(e), 'err'));
 
 // ------------------------------------------------------------------ camera
-function renderCameraOptions() {
+function renderCameraOptions(persist = true) {
   const sel = $('#camSelect');
   sel.innerHTML = devices.cameras.length
     ? devices.cameras.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')
@@ -414,7 +415,7 @@ function renderCameraOptions() {
   if (S.camera_id && devices.cameras.find((c) => c.id === S.camera_id)) sel.value = S.camera_id;
   else if (devices.cameras[0]) {
     sel.value = devices.cameras[0].id;
-    save({ camera_id: devices.cameras[0].id, camera_name: devices.cameras[0].name });
+    if (persist) save({ camera_id: devices.cameras[0].id, camera_name: devices.cameras[0].name });
   }
   sel.onchange = () => {
     const c = devices.cameras.find((x) => x.id === sel.value);
@@ -596,7 +597,7 @@ navigator.mediaDevices?.addEventListener('devicechange', debounce(async () => {
 }, 600));
 $('#micTest').onclick = () => (meter.stream ? stopMeter() : startMeter(true));
 
-function renderMics() {
+function renderMics(persist = true) {
   const sel = $('#micSelect');
   sel.innerHTML = `<option value="default">${tr('System default')}</option>` +
     devices.microphones.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
@@ -606,7 +607,7 @@ function renderMics() {
   if (sel.value !== want) {
     // The saved microphone is no longer connected: really switch to the default one.
     sel.value = 'default';
-    save(S.mic_id ? { mic_id: 'default' } : { last_mic_id: 'default' });
+    if (persist) save(S.mic_id ? { mic_id: 'default' } : { last_mic_id: 'default' });
   }
   paintMicOn();
   const btHint = () => {
@@ -672,7 +673,7 @@ function renderSummary() {
   const chips = [];
   if (S.mode === 'display') {
     const d = sources.displays.find((x) => x.id === S.display_id);
-    chips.push([icon('monitor'), d ? d.name : tr('Display'), true]);
+    chips.push([icon('monitor'), d ? displayName(d) : tr('Display'), true]);
   } else if (S.mode === 'window') {
     const w = sources.windows.find((x) => x.id === S.window_id);
     chips.push([icon('window'), w ? w.app : tr('Pick a window'), true]);
@@ -763,8 +764,8 @@ $('#recordBtn').onclick = startRecording;
 function words(t) { return (t.trim().match(/\S+/g) || []).length; }
 function updateWordStats() {
   const n = words($('#tpText').value);
-  $('#tpWords').textContent = n.toLocaleString(I18N.locale);
-  $('#tpTime').textContent = fmtTime((n / 140) * 60);
+  $('#tpWords').innerHTML = tr('{n} words', { n: `<b>${n.toLocaleString(I18N.locale)}</b>` });
+  $('#tpTime').innerHTML = tr('≈ {t} speaking time', { t: `<b>${fmtTime((n / 140) * 60)}</b>` });
 }
 // Local edits win: `pendingText` holds text typed but not yet echoed back.
 let pendingText = null;
@@ -846,8 +847,8 @@ async function loadLibrary() {
         <div class="s"><span>${fmtDate(f.modified)}</span><span>·</span><span>${fmtSize(f.size)}</span></div></div>
       <div class="actions">
         <button class="btn sm ghost" data-export="${i}">${icon('export')}${tr('Export')}</button>
-        <button class="btn sm ghost" data-reveal="${i}" aria-label="${tr('Show in Finder')}" title="${tr('Show in Finder')}">${icon('folder')}</button>
-        <button class="btn sm ghost danger" data-trash="${i}" aria-label="${tr('Delete')}" title="${tr('Delete')}">${icon('trash')}</button>
+        <button class="btn sm ghost" data-reveal="${i}" aria-label="${esc(tr('Show in Finder'))}" title="${esc(tr('Show in Finder'))}">${icon('folder')}</button>
+        <button class="btn sm ghost danger" data-trash="${i}" aria-label="${esc(tr('Delete'))}" title="${esc(tr('Delete'))}">${icon('trash')}</button>
       </div>
     </div>`).join('');
   $$('[data-open]', grid).forEach((el) => {
@@ -943,6 +944,11 @@ $('#openLogs').onclick = () => invoke('open_log_folder');
 $('#openAck').onclick = () => invoke('open_acknowledgements').catch(showError);
 
 // ------------------------------------------------------------------ updates
+let updState = null;
+function paintUpdText() {
+  if (!updState) return;
+  $('#updText').textContent = updState.v ? tr('Version {v} is available', { v: updState.v }) : tr('You have the latest version');
+}
 async function checkUpdates(manual) {
   if (!(await invoke('updates_enabled').catch(() => false))) return;
   $('#updRow').classList.remove('hidden');
@@ -950,8 +956,9 @@ async function checkUpdates(manual) {
   localStorage.lastUpdateCheck = Date.now();
   try {
     const v = await invoke('check_update');
-    if (!v) { if (manual) toast(tr('Cuecast is up to date.')); $('#updText').textContent = tr('You have the latest version'); return; }
-    $('#updText').textContent = tr('Version {v} is available', { v });
+    updState = { v };
+    paintUpdText();
+    if (!v) { if (manual) toast(tr('Cuecast is up to date.')); return; }
     const ok = await window.__TAURI__.dialog.ask(tr('Cuecast {v} is available. Install it now? Cuecast will restart.', { v }),
       { title: tr('Update available'), okLabel: tr('Install & Restart'), cancelLabel: tr('Later') });
     if (ok) { toast(tr('Downloading update…')); await invoke('install_update'); }
@@ -961,7 +968,7 @@ $('#updCheck').onclick = () => checkUpdates(true);
 
 // ------------------------------------------------------------------ recording lifecycle
 async function showDone(path) {
-  $('#donePath').textContent = path;
+  $('#donePath').textContent = I18N.ltr(path);
   $('#doneThumb').style.backgroundImage = '';
   $('#doneOverlay').classList.add('show');
   setTimeout(() => $('#doneExport').focus(), 50);
@@ -1159,7 +1166,7 @@ let scListening = null; // { action, button }
 
 /** "⌘⇧9" → <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd> */
 function keysHtml(label) {
-  if (!label) return `<span class="off">${tr('Off')}</span>`;
+  if (!label) return `<span class="off">${tr('Off|shortcut')}</span>`;
   const parts = [];
   let rest = label;
   while (rest && '⌃⌥⇧⌘'.includes(rest[0])) { parts.push(rest[0]); rest = rest.slice(1); }
@@ -1268,7 +1275,9 @@ document.addEventListener('click', (e) => {
 listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
 
 // ------------------------------------------------------------------ language
-I18N.onChange(() => {
+let booted = false;
+let langDirty = false;
+function repaintLanguage() {
   const page = $('.nav-item.active')?.dataset.page || 'record';
   $('#pageTitle').textContent = PAGE_TITLES[page] ? tr(PAGE_TITLES[page]) : 'Cuecast';
   if (page === 'settings') renderSettings();
@@ -1278,8 +1287,8 @@ I18N.onChange(() => {
   renderDisplays();
   renderWindows();
   renderArea();
-  renderMics();
-  renderCameraOptions();
+  renderMics(false);
+  renderCameraOptions(false);
   renderVolumes();
   renderSummary();
   renderShortcuts();
@@ -1289,12 +1298,19 @@ I18N.onChange(() => {
   if (meter.stream) $('#micTest').textContent = tr('Stop');
   else startMeter(false);
   if (exp.plan && $('#exportOverlay').classList.contains('show')) renderExportPresets();
+  paintUpdText();
   loadLibrary();
+}
+I18N.onChange(() => {
+  if (booted) repaintLanguage();
+  else langDirty = true;
 });
 
 // ------------------------------------------------------------------ boot
 (async function boot() {
   hydrateIcons();
+  await I18N.ready;
+  langDirty = false;
   S = await invoke('get_settings');
   invoke('get_shortcuts').then(renderShortcuts);
   renderRecordPanel();
@@ -1310,6 +1326,8 @@ I18N.onChange(() => {
   loadLibrary();
   startMeter(false);
   checkUpdates(false);
+  booted = true;
+  if (langDirty) repaintLanguage();
   const openProject = (m) => {
     if (!m) return;
     invoke('take_pending_open'); // handled now

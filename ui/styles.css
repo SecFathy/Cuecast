@@ -268,6 +268,7 @@ select option { background: #fff; color: var(--text); }
 .seg button.on { background: #fff; color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(76, 40, 150, .16); }
 .seg.full { display: flex; }
 .seg.full button { flex: 1; justify-content: center; }
+#camShape button { flex: 1 1 auto; white-space: nowrap; }
 
 /* Range: purple fill up to the thumb (--fill is set from JS) */
 input[type=range] {

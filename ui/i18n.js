@@ -30,6 +30,8 @@
     'Refresh': 'تحديث',
     'Display': 'الشاشة',
     'Main': 'الرئيسية',
+    'Built-in Display': 'الشاشة المدمجة',
+    'Display {n}': 'الشاشة {n}',
     'No displays available — check Screen Recording permission.': 'لا توجد شاشات متاحة — تحقق من إذن تسجيل الشاشة.',
     'No preview available': 'لا تتوفر معاينة',
     'Loading preview…': 'جارٍ تحميل المعاينة…',
@@ -52,7 +54,7 @@
     'Camera device': 'جهاز الكاميرا',
     'Shape': 'الشكل',
     'Circle': 'دائرة',
-    'Rounded': 'مستدير',
+    'Rounded': 'بزوايا مستديرة',
     'Wide': 'عريض',
     'Size': 'الحجم',
     'Camera size': 'حجم الكاميرا',
@@ -85,12 +87,13 @@
     'System audio volume': 'مستوى صوت النظام',
     'Volumes are applied when the recording is saved, so saving takes a few extra seconds. Double-click a slider to reset it to 100%.': 'تُطبَّق مستويات الصوت عند حفظ التسجيل، لذا يستغرق الحفظ بضع ثوانٍ إضافية. انقر مرتين على أي شريط لإعادته إلى 100%.',
     'Hide desktop icons': 'إخفاء أيقونات سطح المكتب',
-    'Restarts Finder briefly': 'يُعيد تشغيل Finder لحظات',
+    'Restarts Finder briefly': 'يُعيد تشغيل Finder لبضع لحظات',
     'Only you can see it': 'لا يراه أحد غيرك',
     'Quality': 'الجودة',
     'Quality preset': 'إعداد الجودة',
     'Countdown': 'العد التنازلي',
-    'Off': 'إيقاف',
+    'Off': 'بدون',
+    'Off|shortcut': 'معطّل',
     '3s': '3 ث',
     '5s': '5 ث',
     'Start Recording': 'بدء التسجيل',
@@ -110,7 +113,7 @@
     'Original': 'الأصلية',
     'Native': 'الأصلية',
     'Default': 'افتراضي',
-    'Custom': 'مخصص',
+    'Custom': 'مخصصة',
     'Native resolution · 60 fps · HEVC': 'الدقة الأصلية · \u206660 fps · HEVC\u2069',
     'Up to 1080p · 60 fps · H.264': 'حتى \u20661080p · 60 fps · H.264\u2069',
     'Up to 1080p · 30 fps · HEVC': 'حتى \u20661080p · 30 fps · HEVC\u2069',
@@ -133,8 +136,8 @@
     'Hide Teleprompter': 'إخفاء الملقّن',
     'Teleprompter script': 'نص الملقّن',
     'Paste or write your script here…': 'الصق نصك أو اكتبه هنا…',
-    'words': 'كلمة',
-    'speaking time': 'مدة الإلقاء',
+    '{n} words': 'عدد الكلمات: {n}',
+    '≈ {t} speaking time': 'مدة الإلقاء: ≈ {t}',
     'Tip: wrap words in **stars** to highlight them. Blank lines add natural pauses.': 'نصيحة: ضع الكلمات بين **نجمتين** لإبرازها. الأسطر الفارغة تضيف وقفات طبيعية.',
     'Hidden from capture': 'مخفي عن التسجيل',
     'The teleprompter is excluded from every recording mode.': 'يُستبعد الملقّن من جميع أوضاع التسجيل.',
@@ -201,7 +204,7 @@
     'Not allowed': 'غير مسموح',
     'Restricted': 'مقيّد',
     'Not requested': 'لم يُطلب بعد',
-    'Allow': 'سماح',
+    'Allow': 'السماح',
     'Keyboard shortcuts': 'اختصارات لوحة المفاتيح',
     'Start / stop recording': 'بدء التسجيل / إيقافه',
     'Works from any app · press again during the countdown to cancel': 'يعمل من أي تطبيق · اضغطه مجددًا أثناء العد التنازلي للإلغاء',
@@ -220,11 +223,11 @@
     'Teleprompter speed': 'سرعة الملقّن',
     'While the teleprompter is focused': 'عندما يكون الملقّن في المقدمة',
     'Type shortcut': 'اضغط الاختصار',
-    'esc cancels · ⌫ turns off': 'Esc للإلغاء · ⌫ للإيقاف',
+    'esc cancels · ⌫ turns off': 'Esc للإلغاء · ⌫ للتعطيل',
     'Try another': 'جرّب اختصارًا آخر',
     'esc cancels': 'Esc للإلغاء',
     'Saved: {keys}': 'حُفظ: {keys}',
-    'Shortcut turned off.': 'أُوقف الاختصار.',
+    'Shortcut turned off.': 'عُطّل الاختصار.',
     'Shortcuts can be changed when you’re not recording.': 'يمكن تغيير الاختصارات عندما لا يكون التسجيل جاريًا.',
     'Support': 'الدعم',
     'Updates': 'التحديثات',
@@ -322,7 +325,7 @@
     'Record tutorial': 'تسجيل درس',
     'No tutorials yet. Record one, or add a recording from your Library.': 'لا توجد دروس بعد. سجّل درسًا أو أضف تسجيلًا من مكتبتك.',
     'Finish the current recording first': 'أنهِ التسجيل الحالي أولًا',
-    'Remove “{name}” from Cuecast? Its videos aren’t deleted.': 'هل تريد إزالة «{name}» من Cuecast؟ لن تُحذف مقاطعه.',
+    'Remove “{name}” from Cuecast? Its videos aren’t deleted.': 'هل تريد إزالة «{name}» من Cuecast؟ لن تُحذف مقاطعها.',
     'Remove “{name}” from this list? The video itself isn’t deleted.': 'هل تريد إزالة «{name}» من هذه القائمة؟ لن يُحذف الفيديو نفسه.',
     'Upload the tutorial already in “{name}” to Google Drive too?': 'هل تريد رفع الدرس الموجود في «{name}» إلى Google Drive أيضًا؟',
     'Upload the {n} tutorials already in “{name}” to Google Drive too?': 'هل تريد رفع الدروس الموجودة في «{name}» ({n}) إلى Google Drive أيضًا؟',
@@ -339,7 +342,7 @@
     'Smaller file': 'ملف أصغر',
     'Volume': 'مستوى الصوت',
     'Cancel export': 'إلغاء التصدير',
-    'Show in Finder': 'الإظهار في Finder',
+    'Show in Finder': 'إظهار في Finder',
     'Finishing your recording…': 'جارٍ إنهاء تسجيلك…',
     'Mixing audio and saving the file': 'جارٍ مزج الصوت وحفظ الملف',
     'Exactly as recorded': 'كما سُجّل تمامًا',
@@ -369,7 +372,7 @@
     'Click again to throw away this take and start over': 'انقر مجددًا لتجاهل هذه اللقطة والبدء من جديد',
     'Drag to select an area': 'اسحب لتحديد منطقة',
     'Press Esc to cancel': 'اضغط Esc للإلغاء',
-    'Free': 'حر',
+    'Free': 'أي نسبة',
     'Full screen': 'الشاشة كاملة',
     'Record this area': 'تسجيل هذه المنطقة',
     'Starting camera…': 'جارٍ تشغيل الكاميرا…',
@@ -396,12 +399,22 @@
   const listeners = [];
   let lang = 'en';
 
+  const primary = (tag) => String(tag || '').split(/[-_]/)[0].toLowerCase();
+  function systemLang() {
+    const prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language];
+    for (const tag of prefs) {
+      const p = primary(tag);
+      if (p === 'ar' || p === 'en') return p;
+    }
+    return 'en';
+  }
+
   try {
-    lang = localStorage.getItem(STORE) || ((navigator.language || '').toLowerCase().startsWith('ar') ? 'ar' : 'en');
+    lang = localStorage.getItem(STORE) || systemLang();
   } catch {}
 
   function tr(key, vars) {
-    let s = lang === 'ar' && Object.hasOwn(AR, key) ? AR[key] : key;
+    let s = lang === 'ar' && Object.hasOwn(AR, key) ? AR[key] : key.split('|')[0];
     if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
     return s;
   }
@@ -452,8 +465,9 @@
   paint();
 
   const tauri = window.__TAURI__;
+  let ready = Promise.resolve();
   if (tauri && tauri.core) {
-    Promise.resolve().then(() => tauri.core.invoke('ui_language')).then(set).catch(() => {});
+    ready = Promise.resolve().then(() => tauri.core.invoke('ui_language')).then(set).catch(() => {});
     Promise.resolve().then(() => tauri.event.listen('language-changed', (e) => set(e.payload))).catch(() => {});
   }
 
@@ -462,6 +476,7 @@
     get lang() { return lang; },
     get locale() { return lang === 'ar' ? 'ar-u-nu-latn' : undefined; },
     ltr,
+    ready,
     onChange(fn) { listeners.push(fn); },
   };
 })();

@@ -90,7 +90,7 @@ function lessonRow(c, t, i) {
     : t.status === 'done' ? tr('In Google Drive · {size}', { size: fmtSize(t.size) })
     : t.status === 'saved' ? tr('On this Mac · {size}', { size: fmtSize(t.size) })
     : `${tr(LESSON_STATUS[t.status])}${t.status === 'waiting' ? '' : ` <span class="pct">${pc}</span>`}`;
-  const btn = (act, ic, label, text = '') => `<button class="btn sm ghost" data-act="${act}" ${text ? '' : `aria-label="${tr(label)}"`} title="${tr(label)}">${icon(ic)}${tr(text)}</button>`;
+  const btn = (act, ic, label, text = '') => `<button class="btn sm ghost" data-act="${act}" ${text ? '' : `aria-label="${esc(tr(label))}"`} title="${esc(tr(label))}">${icon(ic)}${esc(tr(text))}</button>`;
   return `<div class="lesson" data-id="${t.id}" data-course="${c.id}">
     <span class="num ${t.status}">${t.status === 'done' ? icon('check') : t.status === 'failed' ? icon('alert') : i + 1}</span>
     <div class="label"><div class="t" dir="auto">${esc(t.name)}</div><div class="d">${sub}</div>
@@ -113,9 +113,9 @@ function renderCourses() {
       <div class="course-head">
         <span class="course-ic">${icon('course')}</span>
         <div class="label"><h3 dir="auto">${esc(c.name)}</h3>
-          <div class="d">${c.folder ? `<button class="link" data-act="folder" title="${tr('Open in Google Drive')}">${icon('folder')}<span dir="auto">${esc(c.folder.name)}</span></button><span class="acc">${c.uploads ? esc(c.folder.account) : tr('Signed out, saving on this Mac')}</span>` : `${tr('Saved on this Mac')}${courses.accounts.length ? `<button class="link-btn" data-act="edit">${tr('Choose Drive folder…')}</button>` : ''}`}</div></div>
-        <button class="btn sm ghost" data-act="edit" aria-label="${tr('Edit course')}" title="${tr('Edit course')}">${icon('edit')}</button>
-        <button class="btn sm ghost" data-act="delete" aria-label="${tr('Remove course')}" title="${tr('Remove course')}">${icon('trash')}</button>
+          <div class="d">${c.folder ? `<button class="link" data-act="folder" title="${esc(tr('Open in Google Drive'))}">${icon('folder')}<span dir="auto">${esc(c.folder.name)}</span></button><span class="acc">${c.uploads ? esc(c.folder.account) : tr('Signed out, saving on this Mac')}</span>` : `${tr('Saved on this Mac')}${courses.accounts.length ? `<button class="link-btn" data-act="edit">${tr('Choose Drive folder…')}</button>` : ''}`}</div></div>
+        <button class="btn sm ghost" data-act="edit" aria-label="${esc(tr('Edit course'))}" title="${esc(tr('Edit course'))}">${icon('edit')}</button>
+        <button class="btn sm ghost" data-act="delete" aria-label="${esc(tr('Remove course'))}" title="${esc(tr('Remove course'))}">${icon('trash')}</button>
         <button class="btn sm" data-act="library">${icon('film')}${tr('From Library')}</button>
         <button class="btn sm primary" data-act="record">${icon('record')}${tr('Record tutorial')}</button>
       </div>

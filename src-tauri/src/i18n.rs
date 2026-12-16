@@ -15,21 +15,34 @@ pub fn code() -> &'static str {
 }
 
 pub fn apply(pref: &str) -> bool {
-    let ar = resolve(pref, system_language().as_deref());
+    let ar = resolve(pref, &system_languages());
     ARABIC.swap(ar, Ordering::Relaxed) != ar
 }
 
-fn resolve(pref: &str, system: Option<&str>) -> bool {
+fn primary(tag: &str) -> String {
+    tag.split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn resolve<S: AsRef<str>>(pref: &str, system: &[S]) -> bool {
     match pref {
         "ar" => true,
         "en" => false,
-        _ => system.is_some_and(|l| l.to_ascii_lowercase().starts_with("ar")),
+        _ => system
+            .iter()
+            .map(|t| primary(t.as_ref()))
+            .find(|p| p == "ar" || p == "en")
+            .is_some_and(|p| p == "ar"),
     }
 }
 
-fn system_language() -> Option<String> {
-    let langs = objc2_foundation::NSLocale::preferredLanguages();
-    langs.firstObject().map(|s| s.to_string())
+fn system_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 pub fn ltr(s: &str) -> String {
@@ -68,16 +81,26 @@ mod tests {
 
     #[test]
     fn explicit_choice_wins_over_system() {
-        assert!(resolve("ar", Some("en-US")));
-        assert!(!resolve("en", Some("ar-EG")));
+        assert!(resolve("ar", &["en-US"]));
+        assert!(!resolve("en", &["ar-EG"]));
     }
 
     #[test]
-    fn system_follows_first_preferred_language() {
-        assert!(resolve("system", Some("ar-EG")));
-        assert!(resolve("system", Some("AR")));
-        assert!(!resolve("system", Some("en-GB")));
-        assert!(!resolve("system", None));
+    fn system_follows_first_supported_preferred_language() {
+        assert!(resolve("system", &["ar-EG"]));
+        assert!(resolve("system", &["AR"]));
+        assert!(resolve("system", &["ar_SA"]));
+        assert!(resolve("system", &["fr-FR", "ar-EG", "en-US"]));
+        assert!(!resolve("system", &["fr-FR", "en-US", "ar-EG"]));
+        assert!(!resolve("system", &["en-GB"]));
+        assert!(!resolve::<&str>("system", &[]));
+    }
+
+    #[test]
+    fn system_ignores_other_languages_starting_with_ar() {
+        for tag in ["arn-CL", "arc", "arg", "arw"] {
+            assert!(!resolve("system", &[tag]), "{tag}");
+        }
     }
 
     #[test]

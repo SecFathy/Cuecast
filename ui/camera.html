@@ -52,6 +52,7 @@
   let stream = null;
   let currentCam = null;
   let opening = null;      // device name currently being opened
+  let phKey = null;
   let unlocked = false;    // labels become available after the first grant
 
   function apply() {
@@ -89,7 +90,7 @@
       document.getElementById('ph').style.display = 'none';
     } catch (e) {
       document.getElementById('ph').style.display = 'grid';
-      document.getElementById('phText').textContent = tr(e && e.name === 'NotAllowedError'
+      setPh(e && e.name === 'NotAllowedError'
         ? 'Camera access is blocked — allow it in System Settings → Privacy & Security → Camera.'
         : 'Camera not available — it may be unplugged or in use by another app.');
       document.body.classList.add('lost');
@@ -98,6 +99,12 @@
       if (opening === wanted) opening = null;
     }
   }
+
+  function setPh(key) {
+    phKey = key;
+    document.getElementById('phText').textContent = tr(key);
+  }
+  I18N.onChange(() => { if (phKey) setPh(phKey); });
 
   let retryTimer = 0;
   function scheduleRetry() {
@@ -109,7 +116,7 @@
     currentCam = null;
     document.body.classList.add('lost');
     document.getElementById('ph').style.display = 'grid';
-    document.getElementById('phText').textContent = tr('Camera disconnected — reconnecting…');
+    setPh('Camera disconnected — reconnecting…');
     scheduleRetry();
   }
   navigator.mediaDevices.addEventListener('devicechange', () => { if (!stream) startCamera(); });
