@@ -44,6 +44,7 @@
     <button id="bigger" title="Bigger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
     <button id="close" title="Turn off camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
+<script src="i18n.js"></script>
 <script>
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -88,9 +89,9 @@
       document.getElementById('ph').style.display = 'none';
     } catch (e) {
       document.getElementById('ph').style.display = 'grid';
-      document.getElementById('phText').textContent = e && e.name === 'NotAllowedError'
+      document.getElementById('phText').textContent = tr(e && e.name === 'NotAllowedError'
         ? 'Camera access is blocked — allow it in System Settings → Privacy & Security → Camera.'
-        : 'Camera not available — it may be unplugged or in use by another app.';
+        : 'Camera not available — it may be unplugged or in use by another app.');
       document.body.classList.add('lost');
       scheduleRetry();
     } finally {
@@ -108,7 +109,7 @@
     currentCam = null;
     document.body.classList.add('lost');
     document.getElementById('ph').style.display = 'grid';
-    document.getElementById('phText').textContent = 'Camera disconnected — reconnecting…';
+    document.getElementById('phText').textContent = tr('Camera disconnected — reconnecting…');
     scheduleRetry();
   }
   navigator.mediaDevices.addEventListener('devicechange', () => { if (!stream) startCamera(); });

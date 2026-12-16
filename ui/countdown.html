@@ -13,6 +13,7 @@
   .fg { stroke: url(#g); stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
   .num { font-size: 104px; font-weight: 800; letter-spacing: -4px; animation: pop .9s cubic-bezier(.2,.8,.2,1); }
   .label { position: absolute; bottom: 46px; font-size: 12px; font-weight: 600; color: rgba(255,255,255,.6); letter-spacing: .5px; text-transform: uppercase; }
+  html:lang(ar) .label { letter-spacing: 0; }
   @keyframes pop { 0% { transform: scale(1.5); opacity: 0; } 30% { transform: scale(1); opacity: 1; } 85% { opacity: 1; } 100% { transform: scale(.85); opacity: .2; } }
 </style>
 </head>
@@ -25,6 +26,7 @@
   <div class="num" id="num"></div>
   <div class="label">Recording starts</div>
 </div>
+<script src="i18n.js"></script>
 <script>
   const n = Math.max(1, parseInt(new URLSearchParams(location.search).get('n') || '3', 10));
   const C = 2 * Math.PI * 44;

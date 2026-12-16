@@ -220,7 +220,7 @@
           <div class="editor-foot">
             <span><b id="tpWords">0</b> words</span>
             <span>≈ <b id="tpTime">0:00</b> speaking time</span>
-            <span class="tip" style="margin-left:auto">Tip: wrap words in **stars** to highlight them. Blank lines add natural pauses.</span>
+            <span class="tip" style="margin-inline-start:auto">Tip: wrap words in **stars** to highlight them. Blank lines add natural pauses.</span>
           </div>
         </div>
         <div>
@@ -278,6 +278,14 @@
     <section class="page" id="page-settings">
       <div class="page-head"><div><h1>Settings</h1><p>Output, quality and permissions.</p></div></div>
       <div class="settings">
+        <div class="section-title">Language</div>
+        <div class="card">
+          <div class="row">
+            <div class="label"><div class="t">App language</div><div class="d">System follows your Mac’s language</div></div>
+            <div class="seg" id="langSeg"><button data-v="system">System</button><button data-v="en" lang="en">English</button><button data-v="ar" lang="ar">العربية</button></div>
+          </div>
+        </div>
+
         <div class="section-title">Output</div>
         <div class="card">
           <div class="row">
@@ -475,6 +483,7 @@
 
 <div class="toast-host" id="toasts" role="status" aria-live="polite"></div>
 
+<script src="i18n.js"></script>
 <script src="icons.js"></script>
 <script src="app.js"></script>
 <script src="courses.js"></script>
