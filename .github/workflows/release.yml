@@ -54,7 +54,8 @@ jobs:
       - run: |
           cargo tauri --version | grep -qx "tauri-cli $TAURI_CLI_VERSION" \
             || cargo install tauri-cli --version "=$TAURI_CLI_VERSION" --locked --force
-      - working-directory: src-tauri
+      - id: app
+        working-directory: src-tauri
         env:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -66,27 +67,29 @@ jobs:
             echo "::notice::TAURI_SIGNING_PRIVATE_KEY isn't set, so this release has no update files and installed copies won't find it"
             config='{"bundle":{"createUpdaterArtifacts":false}}'
             unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          else
+            echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
           cargo tauri build --target universal-apple-darwin --bundles app,dmg --config "$config" -- --locked
       - run: |
           cp "src-tauri/target/universal-apple-darwin/release/bundle/dmg/Cuecast_${VERSION}_universal.dmg" \
             "Cuecast-${VERSION}-universal.dmg"
-          mkdir updater
-          tarball=src-tauri/target/universal-apple-darwin/release/bundle/macos/Cuecast.app.tar.gz
-          if [[ -f "$tarball" ]]; then
-            cp "$tarball" "$tarball.sig" updater/
-          fi
-      - name: Check the updates are signed for the key in the app
+      - name: Collect the update files and check they're signed for the key in the app
+        if: steps.app.outputs.signed == 'true'
         run: |
+          tarball=src-tauri/target/universal-apple-darwin/release/bundle/macos/Cuecast.app.tar.gz
+          for file in "$tarball" "$tarball.sig"; do
+            [[ -s "$file" ]] || { echo "::error::the signing key is set, but the build didn't make $file"; exit 1; }
+          done
+          mkdir updater
+          cp "$tarball" "$tarball.sig" updater/
           python3 - <<'PY'
-          import base64, json, pathlib
-          sig = pathlib.Path("updater/Cuecast.app.tar.gz.sig")
-          if sig.exists():
-              key_id = lambda text: base64.b64decode(base64.b64decode(text).decode().splitlines()[1])[2:10]
-              conf = json.load(open("src-tauri/tauri.conf.json"))
-              if key_id(sig.read_text()) != key_id(conf["plugins"]["updater"]["pubkey"]):
-                  print("::error::TAURI_SIGNING_PRIVATE_KEY doesn't match the updater pubkey in src-tauri/tauri.conf.json")
-                  raise SystemExit(1)
+          import base64, json
+          key_id = lambda text: base64.b64decode(base64.b64decode(text).decode().splitlines()[1])[2:10]
+          conf = json.load(open("src-tauri/tauri.conf.json"))
+          if key_id(open("updater/Cuecast.app.tar.gz.sig").read()) != key_id(conf["plugins"]["updater"]["pubkey"]):
+              print("::error::TAURI_SIGNING_PRIVATE_KEY doesn't match the updater pubkey in src-tauri/tauri.conf.json")
+              raise SystemExit(1)
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -107,23 +110,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: dmg
-      - name: Publish the DMG
+      - name: Get the release notes
+        id: release
         run: |
-          out="Cuecast-${TAG#v}-universal.dmg"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$out" --clobber
+          if gh release view "$TAG" --json body --jq .body > notes.md 2>/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            flags=()
-            [[ "$TAG" == *-* ]] && flags+=(--prerelease)
-            gh release create "$TAG" "$out" --verify-tag --title "Cuecast ${TAG#v}" --generate-notes "${flags[@]}"
+            gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
           fi
-      - name: Publish the update files
+      - name: Write latest.json
         run: |
           if [[ ! -f updater/Cuecast.app.tar.gz ]]; then
             echo "::notice::No update files were built, so nothing is published for installed copies"
             exit 0
           fi
-          gh release view "$TAG" --json body --jq .body > notes.md
           python3 - <<'PY'
           import datetime, json, os
           base = f"https://github.com/{os.environ['GH_REPO']}/releases/download/{os.environ['TAG']}"
@@ -139,5 +139,23 @@ jobs:
           }
           json.dump(latest, open("updater/latest.json", "w"), indent=2)
           PY
-          gh release upload "$TAG" updater/Cuecast.app.tar.gz updater/Cuecast.app.tar.gz.sig --clobber
-          gh release upload "$TAG" updater/latest.json --clobber
+      - name: Publish the release
+        env:
+          EXISTS: ${{ steps.release.outputs.exists }}
+        run: |
+          files=("Cuecast-${TAG#v}-universal.dmg")
+          if [[ -f updater/latest.json ]]; then
+            files+=(updater/Cuecast.app.tar.gz updater/Cuecast.app.tar.gz.sig updater/latest.json)
+          fi
+          if [[ "$EXISTS" == true ]]; then
+            for file in "${files[@]}"; do
+              gh release upload "$TAG" "$file" --clobber
+            done
+            if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]; then
+              echo "::warning::the $TAG release is still a draft, so people can't see it until you publish it"
+            fi
+          else
+            flags=()
+            [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "Cuecast ${TAG#v}" --notes-file notes.md "${flags[@]}"
+          fi
