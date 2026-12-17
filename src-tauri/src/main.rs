@@ -1421,7 +1421,6 @@ fn finalize_session(
     app: &AppHandle,
     (path, segments, cuts): (PathBuf, Vec<PathBuf>, Vec<Option<f64>>),
 ) {
-    FINALIZING.store(true, Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
         // A panic must never leave "saving" stuck on: that would block new

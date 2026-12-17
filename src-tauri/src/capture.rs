@@ -1475,9 +1475,12 @@ pub fn stop() -> Result<(), String> {
 
 /// Drops the session (after its last segment is finalized) if it is still
 /// `generation`, returning the final path plus the segment files and cuts.
+/// `FINALIZING` is set before the session is gone, so the recording always
+/// counts as either running or being saved. The caller must finalize it.
 pub fn take_session_if(generation: u64) -> Option<(PathBuf, Vec<PathBuf>, Vec<Option<f64>>)> {
     let mut guard = SESSION.lock().unwrap_or_else(|p| p.into_inner());
     if guard.is_some() && GENERATION.load(Ordering::SeqCst) == generation {
+        crate::FINALIZING.store(true, Ordering::SeqCst);
         guard
             .take()
             .map(|s| (s.0.path.clone(), s.0.segments.clone(), s.0.cuts.clone()))

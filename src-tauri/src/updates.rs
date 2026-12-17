@@ -165,6 +165,7 @@ async fn start_update(app: AppHandle, version: Option<String>) -> Result<(), Str
     if UPDATING.swap(true, Ordering::SeqCst) {
         return Err(ALREADY_UPDATING.into());
     }
+    CANCEL_REQUESTED.store(false, Ordering::SeqCst);
     *capture::lock(&LAST_FAILURE) = None;
     CANCEL_REQUESTED.store(false, Ordering::SeqCst);
     let result = run_update(app, version).await;
