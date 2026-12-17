@@ -64,9 +64,9 @@ function renderUploads() {
 }
 
 // ------------------------------------------------------------------ details, in the export window
-function paintChannels() {
+function paintChannels(prefer) {
   const sel = $('#ytChannel');
-  const want = sel.value || S.youtube_channel;
+  const want = prefer || sel.value || S.youtube_channel;
   const list = yt.channels;
   sel.innerHTML = list.length ? list.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${c.handle ? ` (${esc(c.handle)})` : ''}</option>`).join('') : `<option value="">${tr('No channel yet')}</option>`;
   if (list.some((c) => c.id === want)) sel.value = want;
@@ -118,14 +118,16 @@ $('#ytTitle').oninput = $('#ytDesc').oninput = () => {
 $('#exYoutube').onclick = () => {
   const draft = ytDrafts.get(exp.path);
   $('#ytTitle').value = draft?.title ?? exp.plan.title;
-  $('#ytDesc').value = draft?.desc ?? '';
-  $('#ytPrivacy').value = 'private';
-  $('#ytKids').value = '';
+  // A profile's YouTube part fills these in; otherwise Private, and ask about kids.
+  $('#ytDesc').value = draft?.desc ?? (S.youtube_description || '');
+  $('#ytPrivacy').value = ['private', 'unlisted', 'public'].includes(S.youtube_privacy) ? S.youtube_privacy : 'private';
+  $('#ytKids').value = S.youtube_kids === true ? 'yes' : S.youtube_kids === false ? 'no' : '';
   $('#ytError').textContent = '';
   const label = exp.plan.presets.find((p) => p.key === exp.preset)?.label || '';
   $('#ytNote').textContent = tr('Quality: {label}. You can keep using Cuecast while it uploads; follow it in the Library.', { label: tr(label) });
   paintCounts();
-  paintChannels();
+  // The channel last used, or the one the applied profile set.
+  paintChannels(S.youtube_channel);
   exportView('yt');
   setTimeout(() => $('#ytTitle').select(), 50);
 };

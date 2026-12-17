@@ -11,6 +11,7 @@ mod mcp;
 mod media;
 mod native;
 mod ownmic;
+mod profiles;
 mod project;
 mod shortcuts;
 mod sideaudio;
@@ -23,7 +24,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
@@ -2772,8 +2773,127 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )
 }
 
+/// The window menu: the standard macOS menu with Profiles at the top of File.
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    let state = profiles::profiles_state(app.clone());
+    let active = state["active"].as_str().unwrap_or("");
+    let profiles_menu = Submenu::with_id(app, "menu-profiles", i18n::tr("Profiles"), true)?;
+    let list = state["profiles"].as_array().cloned().unwrap_or_default();
+    for p in &list {
+        let id = p["id"].as_str().unwrap_or("");
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("profile:{id}"),
+            p["name"].as_str().unwrap_or(""),
+            true,
+            id == active,
+            None::<&str>,
+        )?;
+        profiles_menu.append(&item)?;
+    }
+    if list.is_empty() {
+        let none = MenuItem::with_id(
+            app,
+            "menu-profile-none",
+            i18n::tr("No Profiles Yet"),
+            false,
+            None::<&str>,
+        )?;
+        profiles_menu.append(&none)?;
+    }
+    profiles_menu.append_items(&[
+        &PredefinedMenuItem::separator(app)?,
+        &MenuItem::with_id(
+            app,
+            "menu-profile-new",
+            i18n::tr("New Profile…"),
+            true,
+            None::<&str>,
+        )?,
+        &MenuItem::with_id(
+            app,
+            "menu-profile-manage",
+            i18n::tr("Manage Profiles…"),
+            true,
+            None::<&str>,
+        )?,
+    ])?;
+    let file = menu.items()?.into_iter().find_map(|i| match i {
+        MenuItemKind::Submenu(s) if s.text().is_ok_and(|t| t == "File") => Some(s),
+        _ => None,
+    });
+    #[cfg(debug_assertions)]
+    log::info!(
+        "menu: in File: {}, profiles: {:?}, active: {active:?}",
+        file.is_some(),
+        list.iter().map(|p| p["name"].clone()).collect::<Vec<_>>()
+    );
+    match file {
+        Some(file) => {
+            file.prepend_items(&[&profiles_menu, &PredefinedMenuItem::separator(app)?])?;
+        }
+        None => {
+            menu.append(&profiles_menu)?;
+        }
+    }
+    Ok(menu)
+}
+
+/// Rebuilds the window menu (after profiles or the language changed). Always on
+/// the main thread, so rebuilds from different threads land in order.
+pub(crate) fn refresh_app_menu(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || match app_menu(&handle) {
+        Ok(menu) => {
+            let _ = handle.set_menu(menu);
+        }
+        Err(e) => log::warn!("menu: {e}"),
+    });
+}
+
+fn app_menu_clicked(app: &AppHandle, id: &str) {
+    match id {
+        "menu-profile-new" | "menu-profile-manage" => {
+            show_main(app);
+            let what = if id == "menu-profile-new" {
+                "new"
+            } else {
+                "manage"
+            };
+            let _ = app.emit_to("main", "menu-profiles", what);
+        }
+        _ => {
+            let Some(pid) = id.strip_prefix("profile:") else {
+                return;
+            };
+            let (app, pid) = (app.clone(), pid.to_string());
+            std::thread::spawn(move || {
+                let result = profiles::profile_apply(app.clone(), pid.clone());
+                // macOS ticks the item on click; put the ticks back as they really are.
+                refresh_app_menu(&app);
+                match result {
+                    Ok(_) => {
+                        let _ = app.emit_to("main", "profile-applied", json!({ "id": pid }));
+                    }
+                    // The window may be hidden (while recording), so say it here.
+                    Err(e) => {
+                        use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                        app.dialog()
+                            .message(i18n::tr_text(&e))
+                            .title("Cuecast")
+                            .kind(MessageDialogKind::Warning)
+                            .show(|_| {});
+                    }
+                }
+            });
+        }
+    }
+}
+
 fn refresh_tray_language(app: &AppHandle) {
     let tray = capture::lock(&app.state::<AppState>().tray).clone();
+    refresh_app_menu(app);
     let Some(tray) = tray else { return };
     if let Ok(menu) = tray_menu(app) {
         let _ = tray.set_menu(Some(menu));
@@ -3123,6 +3243,8 @@ fn main() {
                 }
             });
 
+            refresh_app_menu(&handle);
+            app.on_menu_event(|app, event| app_menu_clicked(app, event.id().as_ref()));
             if let Ok(tray) = build_tray(&handle) {
                 *app.state::<AppState>().tray.lock().unwrap_or_else(|p| p.into_inner()) = Some(tray);
             }
@@ -3266,6 +3388,10 @@ fn main() {
             open_login_items,
             set_presence,
             main_window_shown,
+            profiles::profiles_state,
+            profiles::profile_save,
+            profiles::profile_delete,
+            profiles::profile_apply,
             ui_language,
             courses::courses_state,
             courses::course_import_client,

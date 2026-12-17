@@ -107,6 +107,14 @@
         <aside class="rec-side">
           <h2 class="side-h">Recording setup</h2>
 
+          <div class="card profile-pick">
+            <div class="opt-head">
+              <i data-icon="sliders"></i>
+              <div class="label"><div class="t">Profile</div><div class="d" id="profHint">Switch many settings in one click</div></div>
+            </div>
+            <select id="profSelect" aria-label="Profile"></select>
+          </div>
+
           <div class="card">
             <div class="opt-head">
               <i data-icon="camera"></i>
@@ -296,6 +304,12 @@
           </div>
         </div>
 
+        <div class="section-title" id="profilesTitle">Profiles</div>
+        <div class="card">
+          <div id="profileRows"></div>
+          <div class="row profile-add"><div class="label"><div class="d">A profile sets only the parts you choose, like quality or a YouTube channel. Everything else stays as it is.</div></div><button class="btn sm" id="profileNew"><i data-icon="plus"></i>New profile…</button></div>
+        </div>
+
         <div class="section-title">Language</div>
         <div class="card">
           <div class="row">
@@ -362,7 +376,7 @@
         <div class="section-title">AI apps</div>
         <div class="card">
           <div class="row">
-            <div class="label"><div class="t">Let AI apps control Cuecast</div><div class="d">Claude, Codex or OpenCode can record, edit the script, export and upload. Only apps on this Mac, under your account, can connect.</div></div>
+            <div class="label"><div class="t">Let AI apps control Cuecast</div><div class="d">Claude, Codex or OpenCode can control everything in Cuecast, from recording to settings. Only apps on this Mac, under your account, can connect.</div></div>
             <label class="switch"><input type="checkbox" id="mcpOn" aria-label="Let AI apps control Cuecast" /><span></span></label>
           </div>
           <div class="row hidden mcp-row">
@@ -520,6 +534,26 @@
 </div>
 
 <!-- Google: one-time setup, shared by Courses and YouTube -->
+<!-- profiles -->
+<div class="overlay" id="profileForm">
+  <div class="modal pf-modal" role="dialog" aria-modal="true" aria-labelledby="pfTitle">
+    <h2 id="pfTitle"></h2>
+    <div class="field"><label for="pfName">Profile name</label><input type="text" id="pfName" dir="auto" maxlength="60" placeholder="High quality" /></div>
+    <div class="field"><label>What it sets</label><div id="pfParts" class="pf-parts"></div></div>
+    <div id="pfYoutube" class="pf-youtube hidden">
+      <div class="yt-cols">
+        <div class="field"><label for="pfYtChannel">Channel</label><select id="pfYtChannel"></select></div>
+        <div class="field"><label for="pfYtPrivacy">Who can watch</label><select id="pfYtPrivacy"><option value="private">Only you (Private)</option><option value="unlisted">With the link (Unlisted)</option><option value="public">Everyone (Public)</option></select></div>
+      </div>
+      <div class="field"><label for="pfYtKids">Made for kids?</label><select id="pfYtKids"><option value="">Ask each time</option><option value="no">No</option><option value="yes">Yes</option></select></div>
+      <div class="field"><label for="pfYtDesc">Description template</label><textarea id="pfYtDesc" rows="3" dir="auto" placeholder="Links, credits or hashtags added to every video"></textarea></div>
+    </div>
+    <label class="pf-update hidden" id="pfUpdateRow"><input type="checkbox" id="pfUpdate" /> <span>Save my current setup into this profile</span></label>
+    <div class="form-error" id="pfError" role="alert"></div>
+    <div class="actions"><button class="btn" id="pfCancel">Cancel</button><button class="btn primary" id="pfSave"></button></div>
+  </div>
+</div>
+
 <div class="overlay" id="googleSetup">
   <div class="modal cs-setup" role="dialog" aria-modal="true" aria-labelledby="gsTitle">
     <h2 id="gsTitle">Set up Google</h2>
@@ -551,5 +585,6 @@
 <script src="app.js"></script>
 <script src="courses.js"></script>
 <script src="youtube.js"></script>
+<script src="profiles.js"></script>
 </body>
 </html>

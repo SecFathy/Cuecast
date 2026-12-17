@@ -43,8 +43,11 @@ pub fn socket_path() -> PathBuf {
 const INSTRUCTIONS: &str = "Cuecast is a macOS screen recorder with a teleprompter. \
 Call get_status first. To record: list_sources, then start_recording (it shows the usual countdown), \
 then stop_recording, which returns the saved recording. Recordings live in the Library: list_recordings, \
-export_recording, add_tutorial for courses, youtube_publish for YouTube. Ask the user before recording, \
-discarding, moving recordings to the Trash, or publishing anything other than Private.";
+export_recording, add_tutorial for courses, youtube_publish for YouTube. Every setting, including the \
+language, menu bar and Dock icons, Open at Login and the recordings folder, changes with update_settings; \
+profiles (list_profiles, save_profile, apply_profile) switch many settings at once; manage_course, google \
+and app cover the rest of the app. Ask the user before recording, discarding, \
+deleting, moving recordings to the Trash, quitting, or publishing anything other than Private.";
 
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -326,7 +329,7 @@ fn tools() -> Vec<Value> {
         tool("get_settings", "Get settings", "All settings, including the teleprompter script.",
             json!({}), &[], read_only()),
         tool("update_settings", "Change settings",
-            "Changes settings. Give only what changes. Keys: format (mp4|mov), quality (maximum|high|balanced|small), resolution (native|2160|1440|1080|720), codec (h264|hevc), fps (30|60), show_cursor, show_clicks, countdown (0|3|5), hide_icons, system_audio, system_volume and mic_volume (0-200), mic_id, camera_enabled, camera_id, camera_shape (circle|rounded|wide), camera_size (140-420), camera_mirror, mode, display_id, window_id, area, prompter {font_size 18-72, speed 5-100, line_height 1.1-2.2, opacity 0.3-1, align left|center, mirror, auto_start, guide, width, height}.",
+            "Changes settings. Give only what changes. Keys: format (mp4|mov), quality (maximum|high|balanced|small), resolution (native|2160|1440|1080|720), codec (h264|hevc), fps (30|60), show_cursor, show_clicks, countdown (0|3|5), hide_icons, system_audio, system_volume and mic_volume (0-200), mic_id, camera_enabled, camera_id, camera_shape (circle|rounded|wide), camera_size (140-420), camera_mirror, mode, display_id, window_id, area, export_preset (original|high|medium|low) and export_codec (h264|hevc) for the next export, prompter {font_size 18-72, speed 5-100, line_height 1.1-2.2, opacity 0.3-1, align left|center, mirror, auto_start, guide, width, height}, language (system|en|ar), show_in_menu_bar, show_in_dock (one must stay on), open_at_login, output_dir (the recordings folder: an absolute path, created if missing; ask the user first), claude_control (false only: turns off control by AI apps and ends this connection; ask the user first). The script changes with set_script, shortcuts with set_shortcut.",
             json!({ "settings": { "type": "object" } }), &["settings"], action()),
         tool("get_shortcuts", "Get keyboard shortcuts", "The global keyboard shortcuts.", json!({}), &[], read_only()),
         tool("set_shortcut", "Change a keyboard shortcut",
@@ -382,7 +385,48 @@ fn tools() -> Vec<Value> {
         tool("manage_youtube_upload", "Manage a YouTube upload",
             "retry or cancel an upload, remove it from the list (the video stays on YouTube), or open it to watch or edit in YouTube Studio.",
             json!({ "id": { "type": "string", "description": "Upload id, from list_youtube" },
-                    "action": { "type": "string", "enum": ["retry", "cancel", "remove", "watch", "edit"] } }), &["id", "action"], online()),
+                    "action": { "type": "string", "enum": ["retry", "cancel", "remove", "watch", "edit"] } }),
+            &["id", "action"], online()),
+        tool("youtube_remove_channel", "Remove a YouTube channel",
+            "Signs a channel out of Cuecast and stops its uploads. Videos already on YouTube stay. Ask the user first.",
+            json!({ "channel": { "type": "string", "description": "Channel id or name, from list_youtube" } }), &["channel"], destructive()),
+        tool("manage_course", "Rename, delete or connect a course",
+            "rename: give it a new name. delete: remove it from Cuecast (videos on this Mac and in Drive stay; ask the user first). connect_drive: opens Google's folder picker in the browser so the user chooses the course's Drive folder; returns at once, list_courses shows the result. disconnect_drive: stop uploading; tutorials are saved on this Mac only. open_in_drive: open its Drive folder in the browser.",
+            json!({ "course": { "type": "string", "description": "Course id or name" },
+                    "action": { "type": "string", "enum": ["rename", "delete", "connect_drive", "disconnect_drive", "open_in_drive"] },
+                    "name": { "type": "string", "description": "The new name, for rename" },
+                    "account": { "type": "string", "description": "For connect_drive: a signed-in Google account to suggest. Default: Google asks." } }),
+            &["course", "action"], online()),
+        tool("google", "Google sign-in and setup",
+            "Google Drive accounts and the one-time Google setup. sign_in: opens Google sign-in in the browser for Drive; returns at once, list_courses shows the result. sign_out: signs a Drive account out and stops its uploads. cancel: closes a sign-in or folder picker that is waiting. import_client_file: uses a Google client JSON file the user downloaded (needed once before signing in to Drive or YouTube). open_setup_page: opens a Google Cloud page used in the setup.",
+            json!({ "action": { "type": "string", "enum": ["sign_in", "sign_out", "cancel", "import_client_file", "open_setup_page"] },
+                    "account": { "type": "string", "description": "For sign_in (a suggestion) and sign_out (required): the Google account's email, from list_courses" },
+                    "path": { "type": "string", "description": "For import_client_file: the client JSON file's path" },
+                    "page": { "type": "string", "enum": ["youtube", "drive", "picker", "consent", "client"], "description": "For open_setup_page" } }),
+            &["action"], online()),
+        tool("list_profiles", "List profiles",
+            "Profiles: named sets of settings, such as a YouTube channel's or a high-quality recording setup. Shows each profile's parts and values, which one was applied last, and whether the settings changed since.",
+            json!({}), &[], read_only()),
+        tool("save_profile", "Create or change a profile",
+            "Creates a profile from the current settings, or changes one. parts: which settings it holds: quality (format, codec, resolution, fps), sound (microphone, system audio, volumes), camera, options (cursor, clicks, countdown, hidden desktop icons), source (screen, window or area), teleprompter (how it looks, not the script), export (export quality and codec), youtube (channel, who can watch, made for kids, description template). New parts take the current settings; update: true saves the current settings into every part. To set up a profile's settings, change them with update_settings first (export_preset and export_codec included), then save with update: true. The youtube part is never read from the settings: set it with the youtube argument; fields you leave out keep their value.",
+            json!({ "profile": { "type": "string", "description": "Id or name of the profile to change. Leave out to create one." },
+                    "name": { "type": "string", "description": "The profile's name (required to create; for an existing profile, a new name)" },
+                    "parts": { "type": "array", "items": { "type": "string", "enum": ["quality", "sound", "camera", "options", "source", "teleprompter", "export", "youtube"] }, "description": "Default: the profile's current parts, or quality, sound, camera and options for a new one" },
+                    "update": { "type": "boolean", "description": "Save the current settings into all its parts. Default false." },
+                    "youtube": { "type": "object", "description": "The youtube part, typed in: channel (id from list_youtube, or \"\"), privacy (private|unlisted|public; ask before unlisted or public), made_for_kids (true, false or null to ask each time), description (template, up to 5000 bytes)",
+                        "properties": { "channel": { "type": "string" }, "privacy": { "type": "string", "enum": ["private", "unlisted", "public"] },
+                                        "made_for_kids": { "type": ["boolean", "null"] }, "description": { "type": "string" } } } }),
+            &[], action()),
+        tool("apply_profile", "Apply a profile",
+            "Changes the settings the profile holds. Other settings stay as they are. Not while recording.",
+            json!({ "profile": { "type": "string", "description": "Id or name, from list_profiles" } }), &["profile"], action()),
+        tool("delete_profile", "Delete a profile",
+            "Deletes a profile. Settings stay as they are. Ask the user first.",
+            json!({ "profile": { "type": "string", "description": "Id or name, from list_profiles" } }), &["profile"], destructive()),
+        tool("app", "Cuecast app actions",
+            "open_recordings_folder, open_logs and open_licenses show them in Finder. check_for_updates says whether a newer version exists; install_update installs it and restarts Cuecast. relaunch restarts Cuecast. quit quits it, saving any recording first. Ask the user before install_update, relaunch or quit: this connection ends.",
+            json!({ "action": { "type": "string", "enum": ["open_recordings_folder", "open_logs", "open_licenses", "check_for_updates", "install_update", "relaunch", "quit"] } }),
+            &["action"], action()),
     ]
 }
 
@@ -398,6 +442,8 @@ static LAST_IDLE: Mutex<(u64, Value)> = Mutex::new((0, Value::Null));
 static STARTS: Mutex<Vec<(u64, Sender<Option<String>>)>> = Mutex::new(Vec::new());
 /// The last YouTube sign-in started from here: "waiting", "added channel …" or "failed: …".
 static SIGN_IN: Mutex<String> = Mutex::new(String::new());
+/// The last Google Drive sign-in or folder choice started from here, like SIGN_IN.
+static DRIVE_TASK: Mutex<String> = Mutex::new(String::new());
 static SCRIPT: Mutex<()> = Mutex::new(());
 /// Set once the main window can take requests to start recording.
 static UI_READY: AtomicBool = AtomicBool::new(false);
@@ -672,11 +718,53 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                 (words as f64 / 140.0).ceil()
             ))
         }
-        "get_settings" => data(&crate::setting_all(app)),
+        "get_settings" => {
+            let mut s = crate::setting_all(app);
+            s["open_at_login"] = json!(crate::get_open_at_login(app.clone()));
+            s["language_in_use"] = json!(crate::i18n::code());
+            data(&s)
+        }
         "update_settings" => {
-            let patch = check_settings(a.get("settings").unwrap_or(&Value::Null))?;
-            save(app, patch.clone());
-            data(&json!({ "changed": patch }))
+            let mut patch = check_settings(a.get("settings").unwrap_or(&Value::Null))?;
+            let o = patch.as_object_mut().ok_or("Nothing to change.")?;
+            let login = o.remove("open_at_login").and_then(|v| v.as_bool());
+            let turn_off = o.remove(SETTING).is_some();
+            let shown = |k: &str| match o.get(k) {
+                Some(v) => v.as_bool().unwrap_or(true),
+                None => crate::setting(app, k).as_bool().unwrap_or(true),
+            };
+            if !shown("show_in_menu_bar") && !shown("show_in_dock") {
+                return Err("Cuecast has to stay in the menu bar or in the Dock.".into());
+            }
+            let presence = o.contains_key("show_in_menu_bar") || o.contains_key("show_in_dock");
+            let mut changed = patch.clone();
+            if patch.as_object().is_some_and(|o| !o.is_empty()) {
+                save(app, patch);
+                if presence {
+                    crate::apply_presence(app);
+                }
+            }
+            if let Some(on) = login {
+                let st = crate::set_open_at_login(app.clone(), on)?;
+                changed["open_at_login"] = json!(st);
+                if st == "approval" {
+                    changed["note"] = json!("macOS needs the user's approval: System Settings → General → Login Items is open.");
+                }
+            }
+            if turn_off {
+                // Answer first: turning it off closes this connection.
+                later(app, |app| {
+                    crate::set_settings(
+                        app.clone(),
+                        app.state::<AppState>(),
+                        json!({ SETTING: false }),
+                    );
+                    refresh(&app);
+                });
+                changed[SETTING] = json!(false);
+                changed["note"] = json!("Control by AI apps is turning off. Only the user can turn it on again, in Settings → AI apps.");
+            }
+            data(&json!({ "changed": changed }))
         }
         "get_shortcuts" => data(&crate::shortcuts::describe()),
         "set_shortcut" => {
@@ -773,7 +861,14 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             crate::cancel_export(id);
             text("Cancelling.")
         }
-        "list_courses" => data(&crate::courses::courses_state()),
+        "list_courses" => {
+            let mut v = crate::courses::courses_state();
+            let t = lock(&DRIVE_TASK).clone();
+            if !t.is_empty() {
+                v["sign_in"] = json!(t);
+            }
+            data(&v)
+        }
         "create_course" => {
             let id =
                 crate::courses::course_save(app.clone(), None, str_arg(a, "name")?.into(), None)?;
@@ -826,8 +921,8 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             // Signing in can take minutes, longer than clients wait for a tool.
             {
                 let mut s = lock(&SIGN_IN);
-                if *s == "waiting" {
-                    return text("Google sign-in is already open in the browser.");
+                if *s == "waiting" || lock(&DRIVE_TASK).starts_with("waiting") {
+                    return text("A Google sign-in is already open in the browser.");
                 }
                 *s = "waiting".into();
             }
@@ -895,8 +990,269 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             }
             text("Done.")
         }
+        "list_profiles" => data(&crate::profiles::profiles_state(app.clone())),
+        "save_profile" => {
+            let old = match a["profile"].as_str() {
+                Some(w) => Some(
+                    crate::profiles::find(app, w)
+                        .ok_or("That profile doesn't exist. Use list_profiles.")?,
+                ),
+                None => None,
+            };
+            let name = match (a["name"].as_str(), &old) {
+                (Some(n), _) => n.to_string(),
+                (None, Some(o)) => o.name.clone(),
+                (None, None) => return Err("\"name\" is required to create a profile.".into()),
+            };
+            let parts: Vec<String> = match a.get("parts").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())
+                    .map_err(|_| "\"parts\" must be a list of part names.")?,
+                None => match &old {
+                    Some(o) => o.parts.clone(),
+                    None => ["quality", "sound", "camera", "options"]
+                        .map(String::from)
+                        .to_vec(),
+                },
+            };
+            let mut parts = parts;
+            let youtube = a.get("youtube").filter(|v| v.is_object()).cloned();
+            if youtube.is_some() && !parts.iter().any(|p| p == "youtube") {
+                parts.push("youtube".into());
+            }
+            if let Some(y) = &youtube {
+                if let Some(c) = y["channel"].as_str().filter(|c| !c.is_empty()) {
+                    let known = crate::youtube::youtube_state()["channels"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(|x| x["id"] == c));
+                    if !known {
+                        return Err(
+                            "That YouTube channel isn't signed in. Use list_youtube.".into()
+                        );
+                    }
+                }
+            }
+            let id = crate::profiles::profile_save(
+                app.clone(),
+                crate::profiles::SaveArgs {
+                    id: old.map(|o| o.id),
+                    name,
+                    parts,
+                    update: a["update"] == true,
+                    youtube,
+                },
+            )?;
+            data(&json!({ "id": id, "profile": crate::profiles::find(app, &id) }))
+        }
+        "apply_profile" => {
+            let p = crate::profiles::find(app, str_arg(a, "profile")?)
+                .ok_or("That profile doesn't exist. Use list_profiles.")?;
+            crate::profiles::profile_apply(app.clone(), p.id)?;
+            refresh(app);
+            text(format!(
+                "Applied \"{}\": {} changed.",
+                p.name,
+                p.parts.join(", ")
+            ))
+        }
+        "delete_profile" => {
+            let p = crate::profiles::find(app, str_arg(a, "profile")?)
+                .ok_or("That profile doesn't exist. Use list_profiles.")?;
+            crate::profiles::profile_delete(app.clone(), p.id)?;
+            text(format!(
+                "Deleted \"{}\". Settings stay as they are.",
+                p.name
+            ))
+        }
+        "youtube_remove_channel" => {
+            let want = str_arg(a, "channel")?;
+            let yt = crate::youtube::youtube_state();
+            let id = yt["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| {
+                    c["id"] == want
+                        || c["title"]
+                            .as_str()
+                            .is_some_and(|t| t.eq_ignore_ascii_case(want))
+                        || c["handle"] == want
+                })
+                .and_then(|c| c["id"].as_str())
+                .ok_or("That channel isn't signed in. Use list_youtube.")?
+                .to_string();
+            block(crate::youtube::youtube_remove_channel(app.clone(), id))?;
+            text("The channel was removed from Cuecast. Its videos stay on YouTube.")
+        }
+        "manage_course" => {
+            let (id, c) = find_course(a)?;
+            let name = c["name"].as_str().unwrap_or_default().to_string();
+            let folder: Option<crate::courses::Folder> =
+                serde_json::from_value(c["folder"].clone()).ok();
+            match str_arg(a, "action")? {
+                "rename" => {
+                    crate::courses::course_save(
+                        app.clone(),
+                        Some(id),
+                        str_arg(a, "name")?.into(),
+                        folder,
+                    )?;
+                    text("Renamed.")
+                }
+                "delete" => {
+                    crate::courses::course_delete(app.clone(), id);
+                    text("The course was removed from Cuecast. Its videos on this Mac and in Google Drive stay.")
+                }
+                "disconnect_drive" => {
+                    crate::courses::course_save(app.clone(), Some(id), name, None)?;
+                    text("The course no longer uploads; its tutorials are saved on this Mac.")
+                }
+                "open_in_drive" => {
+                    if folder.is_none() {
+                        return Err("This course isn't connected to Google Drive.".into());
+                    }
+                    crate::courses::course_open(id, None)?;
+                    text("Opened in the browser.")
+                }
+                "connect_drive" => {
+                    let account = a["account"].as_str().map(str::to_string);
+                    background(
+                        app,
+                        &format!("choosing the Drive folder for \"{name}\""),
+                        move |app| {
+                            let f =
+                                block(crate::courses::course_pick_folder(app.clone(), account))?;
+                            let label = f.name.clone();
+                            crate::courses::course_save(app, Some(id), name, Some(f))?;
+                            Ok(format!("connected to the Drive folder \"{label}\""))
+                        },
+                    )?;
+                    text("Google's folder picker is open in the browser. Once the user has chosen a folder, list_courses shows it.")
+                }
+                _ => Err("Unknown action.".into()),
+            }
+        }
+        "google" => match str_arg(a, "action")? {
+            "sign_in" => {
+                let account = a["account"].as_str().map(str::to_string);
+                background(app, "signing in to Google Drive", move |app| {
+                    block(crate::courses::course_sign_in(app, account))
+                        .map(|acc| format!("signed in as {acc}"))
+                })?;
+                text("Google sign-in is open in the browser. Once the user has signed in, list_courses shows the account.")
+            }
+            "sign_out" => {
+                let account = str_arg(a, "account")?.to_string();
+                let known = crate::courses::courses_state()["accounts"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|x| x == account.as_str()));
+                if !known {
+                    return Err("That account isn't signed in. Use list_courses.".into());
+                }
+                block(crate::courses::course_disconnect(app.clone(), account))?;
+                text("Signed out. Courses that used it are saved on this Mac until another account is chosen.")
+            }
+            "cancel" => {
+                crate::courses::course_pick_cancel();
+                text("Cancelled.")
+            }
+            "import_client_file" => {
+                crate::courses::course_import_client(app.clone(), str_arg(a, "path")?.into())?;
+                text("Google is set up. Sign-in now works for Drive and YouTube.")
+            }
+            "open_setup_page" => {
+                crate::courses::course_open_setup(str_arg(a, "page")?.into())?;
+                text("Opened in the browser.")
+            }
+            _ => Err("Unknown action.".into()),
+        },
+        "app" => match str_arg(a, "action")? {
+            "open_recordings_folder" => {
+                crate::open_output_dir(app.clone());
+                text("Shown in Finder.")
+            }
+            "open_logs" => {
+                crate::open_log_folder(app.clone());
+                text("Shown in Finder.")
+            }
+            "open_licenses" => {
+                crate::open_acknowledgements(app.clone())?;
+                text("Opened.")
+            }
+            "check_for_updates" => {
+                if !crate::updates_enabled() {
+                    return text("This build doesn't check for updates. New versions are on GitHub: https://github.com/SecFathy/Cuecast/releases");
+                }
+                match block(crate::check_update(app.clone()))? {
+                    Some(v) => text(format!(
+                        "Cuecast {v} is available. install_update installs it."
+                    )),
+                    None => text("Cuecast is up to date."),
+                }
+            }
+            "install_update" => {
+                if !crate::updates_enabled() {
+                    return Err(
+                        "This build doesn't install updates. New versions are on GitHub.".into(),
+                    );
+                }
+                if crate::must_save_before_quit() {
+                    return Err("Finish the recording before updating.".into());
+                }
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = block(crate::install_update(app)) {
+                        log::warn!("update from an AI app: {e}");
+                    }
+                });
+                text("Installing the update. Cuecast restarts when it's done, which ends this connection.")
+            }
+            "relaunch" => {
+                if crate::must_save_before_quit() {
+                    return Err(
+                        "A recording is still being saved or recorded. Stop it first.".into(),
+                    );
+                }
+                later(app, crate::relaunch);
+                text("Restarting Cuecast. This connection ends; the next tool call reconnects.")
+            }
+            "quit" => {
+                later(app, |app| crate::graceful_quit(&app));
+                text("Quitting Cuecast, after saving any recording. This connection ends.")
+            }
+            _ => Err("Unknown action.".into()),
+        },
         _ => Err(format!("Unknown tool: {name}")),
     }
+}
+
+/// Runs `f` after this answer is sent: for actions that end the connection.
+fn later(app: &AppHandle, f: impl FnOnce(AppHandle) + Send + 'static) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        f(app);
+    });
+}
+
+/// Starts a Google sign-in or folder choice that waits for the user in the
+/// browser, longer than clients wait for a tool. DRIVE_TASK reports how it went.
+fn background(
+    app: &AppHandle,
+    what: &str,
+    f: impl FnOnce(AppHandle) -> Result<String, String> + Send + 'static,
+) -> Result<(), String> {
+    if *lock(&SIGN_IN) == "waiting" || lock(&DRIVE_TASK).starts_with("waiting") {
+        return Err("A Google sign-in is already open in the browser. Finish it, or use google with action cancel.".into());
+    }
+    *lock(&DRIVE_TASK) = format!("waiting: {what}");
+    let app = app.clone();
+    std::thread::spawn(move || {
+        *lock(&DRIVE_TASK) = match f(app) {
+            Ok(done) => done,
+            Err(e) => format!("failed: {e}"),
+        };
+    });
+    Ok(())
 }
 
 fn quality_arg(a: &Value) -> Result<&str, String> {
@@ -945,6 +1301,61 @@ fn refresh(app: &AppHandle) {
     let _ = app.emit_to("main", "mcp-refresh", ());
 }
 
+/// A recordings folder an AI app asked for: absolute, created if missing, and
+/// writable. The home folder itself and system folders are refused.
+fn recordings_folder(v: &Value) -> Result<String, String> {
+    let raw = v
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("\"output_dir\" must be a folder path.")?;
+    let home = dirs::home_dir().ok_or("No home folder.")?;
+    let path = match raw.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if raw == "~" => home.clone(),
+        None => PathBuf::from(raw),
+    };
+    if !path.is_absolute() {
+        return Err("\"output_dir\" must be an absolute path, like ~/Movies/Lessons.".into());
+    }
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    let refused = |p: &Path| {
+        let system = [
+            "/System",
+            "/Library",
+            "/Applications",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/etc",
+            "/private",
+            "/var",
+            "/opt",
+            "/cores",
+            "/dev",
+            "/Volumes/Recovery",
+        ];
+        p == home
+            || p.parent().is_none()
+            || p.starts_with(home.join("Library"))
+            || system.iter().any(|d| p.starts_with(d))
+    };
+    let msg = "Choose a folder of its own for recordings, like ~/Movies/Lessons. The home folder and system folders can't be used.";
+    // Check before creating anything, then again on the real path.
+    if refused(&path) {
+        return Err(msg.into());
+    }
+    std::fs::create_dir_all(&path).map_err(|e| format!("Couldn't use that folder: {e}"))?;
+    let path =
+        std::fs::canonicalize(&path).map_err(|e| format!("Couldn't use that folder: {e}"))?;
+    if refused(&path) {
+        return Err(msg.into());
+    }
+    let probe = path.join(format!(".cuecast-write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(|_| "Cuecast can't save in that folder.".to_string())?;
+    let _ = std::fs::remove_file(probe);
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Checks a settings change against what the app understands.
 fn check_settings(patch: &Value) -> Result<Value, String> {
     let Some(p) = patch.as_object().filter(|p| !p.is_empty()) else {
@@ -976,6 +1387,12 @@ fn check_settings(patch: &Value) -> Result<Value, String> {
                 &["native", "2160", "1440", "1080", "720"].map(Value::from),
             )?,
             "fps" => one_of(k, v, &[json!(30), json!(60)])?,
+            "export_preset" => one_of(
+                k,
+                v,
+                &["original", "high", "medium", "low"].map(Value::from),
+            )?,
+            "export_codec" => one_of(k, v, &["h264", "hevc"].map(Value::from))?,
             "countdown" => one_of(k, v, &[json!(0), json!(3), json!(5)])?,
             "mode" => one_of(k, v, &["display", "window", "area"].map(Value::from))?,
             "camera_shape" => one_of(k, v, &["circle", "rounded", "wide"].map(Value::from))?,
@@ -1033,11 +1450,15 @@ fn check_settings(patch: &Value) -> Result<Value, String> {
                 }
             }
             "area" => {}
-            // Recordings, exports and uploads are limited to this folder, so only the user chooses it.
             "output_dir" => {
-                return Err(
-                    "Only the user can change the recordings folder, in Cuecast's Settings.".into(),
-                )
+                out.insert(k.clone(), json!(recordings_folder(v)?));
+                continue;
+            }
+            "language" => one_of(k, v, &["system", "en", "ar"].map(Value::from))?,
+            "show_in_menu_bar" | "show_in_dock" | "open_at_login" => {
+                if !v.is_boolean() {
+                    return Err(format!("\"{k}\" must be true or false."));
+                }
             }
             "prompter" => {
                 let Some(pp) = v.as_object() else {
@@ -1064,7 +1485,9 @@ fn check_settings(patch: &Value) -> Result<Value, String> {
                 }
             }
             SETTING => {
-                return Err("Only the user can change whether AI apps control Cuecast.".into())
+                if *v != json!(false) {
+                    return Err("Only the user can turn on control by AI apps. It can only be turned off from here.".into());
+                }
             }
             "shortcuts" => return Err("Use set_shortcut to change shortcuts.".into()),
             _ if defaults.get(k).is_none() => return Err(format!("Unknown setting \"{k}\".")),
@@ -1441,9 +1864,29 @@ mod tests {
             "custom"
         );
         assert!(check_settings(&json!({"area": null})).is_ok());
-        for bad in [
-            json!({"fps": 24}),
+        // Everything the user can change in Settings, except turning AI control on.
+        for ok in [
+            json!({"language": "ar"}),
+            json!({"language": "system"}),
+            json!({"show_in_dock": false}),
+            json!({"open_at_login": true}),
             json!({"claude_control": false}),
+        ] {
+            assert!(check_settings(&ok).is_ok(), "{ok}");
+        }
+        let home = dirs::home_dir().unwrap();
+        for bad in [
+            json!({"claude_control": true}),
+            json!({"language": "fr"}),
+            json!({"show_in_dock": "no"}),
+            json!({"output_dir": "relative/path"}),
+            json!({"output_dir": "~"}),
+            json!({"output_dir": home.to_string_lossy()}),
+            json!({"output_dir": "~/Library/Lessons"}),
+            json!({"output_dir": "/System/Lessons"}),
+            json!({"output_dir": "/usr/local/lessons"}),
+            json!({"output_dir": ""}),
+            json!({"fps": 24}),
             json!({"shortcuts": {}}),
             json!({"nonsense": 1}),
             json!({"mic_volume": 500}),

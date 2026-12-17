@@ -53,6 +53,14 @@ pub fn ltr(s: &str) -> String {
     }
 }
 
+/// Like `tr`, for messages made at run time (errors). Unknown ones stay English.
+pub fn tr_text(en: &str) -> String {
+    match is_arabic().then(|| arabic(en)).flatten() {
+        Some(a) => a.to_string(),
+        None => en.to_string(),
+    }
+}
+
 pub fn tr(en: &'static str) -> &'static str {
     if !is_arabic() {
         return en;
@@ -73,6 +81,15 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Open at Login" => "الفتح عند تسجيل الدخول",
         "Open at Login (Needs Approval)" => "الفتح عند تسجيل الدخول (يحتاج إلى موافقة)",
         "Cuecast — recording" => "Cuecast — جارٍ التسجيل",
+        "Profiles" => "الملفات الشخصية",
+        "New Profile…" => "ملف شخصي جديد…",
+        "Manage Profiles…" => "إدارة الملفات الشخصية…",
+        "No Profiles Yet" => "لا توجد ملفات شخصية بعد",
+        "Finish the recording before changing profiles." => "أنهِ التسجيل قبل تغيير الملف الشخصي.",
+        "That profile no longer exists." => "لم يعد هذا الملف الشخصي موجودًا.",
+        "Another profile is being applied. Try again in a moment." => {
+            "يجري تطبيق ملف شخصي آخر. حاول مرة أخرى بعد قليل."
+        }
         _ => return None,
     })
 }
@@ -119,6 +136,13 @@ mod tests {
             "Open at Login",
             "Open at Login (Needs Approval)",
             "Cuecast — recording",
+            "Profiles",
+            "New Profile…",
+            "Manage Profiles…",
+            "No Profiles Yet",
+            "Finish the recording before changing profiles.",
+            "That profile no longer exists.",
+            "Another profile is being applied. Try again in a moment.",
         ] {
             assert!(arabic(s).is_some(), "{s}");
         }

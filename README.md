@@ -46,6 +46,7 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 - **Extras**: highlight clicks, show or hide the cursor, and hide desktop icons while you record.
 - **Stays out of the way**: open at login, hidden, and keep Cuecast in the menu bar, the Dock or both.
 - **English or Arabic**, with a full right-to-left layout. It follows your Mac's language, or pick one in Settings.
+- **Profiles**: save your setup as a named profile, like “YouTube channel” or “High quality”, and switch to it in one click from the Record page or **File › Profiles**. A profile sets only the parts you choose (quality, sound, camera, recording options, what to record, teleprompter look, export, YouTube channel and privacy), and Settings shows when you've changed something since.
 
 ### Teleprompter
 
@@ -108,8 +109,9 @@ Things to ask:
 - *"Write a teleprompter script about Git branches, then start recording my main screen."*
 - *"Stop the recording and export it in high quality."*
 - *"Upload my last recording to YouTube as unlisted, titled Lesson 3."*
+- *"Switch Cuecast to Arabic and hide its Dock icon."*
 
-Cuecast includes an [MCP](https://modelcontextprotocol.io) server with 34 tools, so any app that supports local MCP servers can use it. Only apps running under your macOS account can connect, and only while the switch is on. The AI app can't turn the switch on or off itself, and every tool answers within 60 seconds.
+Cuecast includes an [MCP](https://modelcontextprotocol.io) server with 42 tools that cover the whole app: recording, the teleprompter, profiles, every setting (including the language, menu bar and Dock icons, Open at Login and the recordings folder), exports, courses, Google sign-in, YouTube and app actions such as quitting. Any app that supports local MCP servers can use it. Only apps running under your macOS account can connect, and only while the switch is on. An AI app can turn the switch off, but only you can turn it on. Every tool answers within 60 seconds.
 
 ### Export speed
 
@@ -149,7 +151,7 @@ Results are the median of 5 runs on an M5 Max with 48 GB, macOS 27.2.1, on AC po
 - Recording stops safely when the disk is nearly full
 - Unfinished recordings are recovered and joined the next time you open Cuecast
 - Interrupted uploads continue where they stopped, and never upload a second copy
-- AI apps can't change the recordings folder or turn their own access on
+- AI apps can't turn their own access on, and can only pick a recordings folder of its own, never your home or system folders
 
 ## Course mode
 

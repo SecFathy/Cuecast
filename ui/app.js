@@ -908,6 +908,7 @@ async function renderSettings() {
   await refreshLoginState();
   renderPermissions();
   renderAiApps();
+  if (typeof renderProfileList === 'function') renderProfileList();
 }
 async function renderAiApps() {
   const info = await invoke('mcp_info');
@@ -1258,11 +1259,19 @@ listen('mcp-start', async (e) => {
   try { error = (await startRecording()) || null; } catch (err) { error = String(err); }
   invoke('mcp_started', { id: e.payload, error });
 });
-listen('mcp-refresh', async () => {
+// Re-reads the settings and redraws everything that shows them (after an AI app
+// or a profile changed several at once).
+async function refreshFromSettings() {
   S = await invoke('get_settings');
   renderRecordPanel(); renderQuality(); renderPrompterControls(); paintCamEnabled();
   renderMics(); renderCameraOptions(); renderSummary();
+  // A profile may pick another screen: move the highlight (no redraw, so thumbnails stay).
+  $$('#displayList .source').forEach((b) => b.classList.toggle('active', Number(b.dataset.id) === S.display_id));
   if ($('#page-settings').classList.contains('active')) renderSettings();
+}
+listen('mcp-refresh', async () => {
+  await refreshFromSettings();
+  loadLibrary(); // the recordings folder may have changed
 });
 listen('mcp-go', async (e) => { go(e.payload); });
 listen('area-selected', async (e) => {
