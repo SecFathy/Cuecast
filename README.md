@@ -325,6 +325,22 @@ The app and DMG are written to `target/universal-apple-darwin/release/bundle/`.
 
 **GitHub releases:** push a tag that matches the version in `src-tauri/tauri.conf.json`, such as `v1.0.0`. The release workflow builds a universal DMG and attaches it to the release; tags with a `-`, such as `v1.1.0-beta.1`, become pre-releases. It can also be run by hand for an existing tag. These builds are ad-hoc signed; signed and notarized builds still come from `scripts/release.sh`.
 
+### Updates
+
+**Check for Updates…** reads `latest.json` from the [latest GitHub release](https://github.com/SecFathy/Cuecast/releases/latest). Set `CUECAST_UPDATE_URL` when you build to use another address. Debug builds only check when it's set.
+
+Updates must be signed with the key that matches `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`:
+
+1. If you don't have the private key for the current `pubkey`, make a new pair with `cargo tauri signer generate -w ~/.tauri/cuecast-updater.key` and put the public key in `tauri.conf.json`. Copies built with the old key can't install updates signed with the new one.
+2. Add the contents of the private key file as the repository secret `TAURI_SIGNING_PRIVATE_KEY`, and its password, if it has one, as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Back the key up and never share it. Without it you can't ship updates to existing installs.
+
+The release workflow then adds `Cuecast.app.tar.gz`, its `.sig` and `latest.json` to each release. Without the secret it skips them, and Cuecast says that no update information is available. Pre-releases aren't offered as updates.
+
+To make the same files on your Mac, run `scripts/release.sh` with `CUECAST_UPDATE_URL=https://github.com/SecFathy/Cuecast/releases/latest/download/latest.json` and `CUECAST_DOWNLOAD_BASE=https://github.com/SecFathy/Cuecast/releases/download/<tag>/`, then attach all three to the release.
+
+Builds without a Developer ID make macOS [ask for permissions again](#first-recording) after each update.
+
 <details>
 <summary><b>Releasing to other Macs</b></summary>
 
@@ -339,9 +355,7 @@ Apple Developer ID: in `tauri.conf.json` set `bundle.macOS.signingIdentity` to
 `spctl -a -vv Cuecast.app`. Bump `bundle.macOS.bundleVersion` for every release.
 
 Run `scripts/release.sh` for all of this in one step (sign, notarize the app and the DMG, verify,
-and produce the auto-update feed). Settings → Support shows "Check for Updates" when the build was
-made with `CUECAST_UPDATE_URL` set. The updater key is `~/.tauri/cuecast-updater.key`: back it up,
-never share it. Without it you can't ship updates to existing installs.
+and, with `CUECAST_UPDATE_URL` set, produce the [update files](#updates)).
 
 `scripts/gen-licenses.py` regenerates `THIRD_PARTY_LICENSES.txt` (bundled, shown in Settings → Support).
 

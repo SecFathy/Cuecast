@@ -1179,28 +1179,29 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                 text("Opened.")
             }
             "check_for_updates" => {
-                if !crate::updates_enabled() {
+                if !crate::updates::enabled() {
                     return text("This build doesn't check for updates. New versions are on GitHub: https://github.com/SecFathy/Cuecast/releases");
                 }
-                match block(crate::check_update(app.clone()))? {
-                    Some(v) => text(format!(
-                        "Cuecast {v} is available. install_update installs it."
+                match block(crate::updates::check_update(app.clone()))? {
+                    Some(u) => text(format!(
+                        "Cuecast {} is available. install_update installs it.",
+                        u["version"].as_str().unwrap_or_default()
                     )),
                     None => text("Cuecast is up to date."),
                 }
             }
             "install_update" => {
-                if !crate::updates_enabled() {
+                if !crate::updates::enabled() {
                     return Err(
                         "This build doesn't install updates. New versions are on GitHub.".into(),
                     );
                 }
-                if crate::must_save_before_quit() {
-                    return Err("Finish the recording before updating.".into());
+                if let Some(reason) = crate::updates::blocker(app) {
+                    return Err(reason.into());
                 }
                 let app = app.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = block(crate::install_update(app)) {
+                    if let Err(e) = block(crate::updates::install_update(app)) {
                         log::warn!("update from an AI app: {e}");
                     }
                 });

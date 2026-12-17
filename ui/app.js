@@ -909,6 +909,7 @@ async function renderSettings() {
   renderPermissions();
   renderAiApps();
   if (typeof renderProfileList === 'function') renderProfileList();
+  updInfoReady.then(paintUpdates);
 }
 async function renderAiApps() {
   const info = await invoke('mcp_info');
@@ -1052,27 +1053,165 @@ $('#openLogs').onclick = () => invoke('open_log_folder');
 $('#openAck').onclick = () => invoke('open_acknowledgements').catch(showError);
 
 // ------------------------------------------------------------------ updates
-let updState = null;
-function paintUpdText() {
-  if (!updState) return;
-  $('#updText').textContent = updState.v ? tr('Version {v} is available', { v: updState.v }) : tr('You have the latest version');
-}
-async function checkUpdates(manual) {
-  if (!(await invoke('updates_enabled').catch(() => false))) return;
-  $('#updRow').classList.remove('hidden');
-  if (!manual && Date.now() - Number(localStorage.lastUpdateCheck || 0) < 864e5) return;
-  localStorage.lastUpdateCheck = Date.now();
+const DAY = 864e5;
+let updInfo = { enabled: false, version: '' };
+let updFound = null;
+let updView = '';
+let updError = '';
+let updProgress = null;
+let updRequest = 0;
+const updInfoReady = invoke('update_info').then((info) => {
+  updInfo = info;
   try {
-    const v = await invoke('check_update');
-    updState = { v };
-    paintUpdText();
-    if (!v) { if (manual) toast(tr('Cuecast is up to date.')); return; }
-    const ok = await window.__TAURI__.dialog.ask(tr('Cuecast {v} is available. Install it now? Cuecast will restart.', { v }),
-      { title: tr('Update available'), okLabel: tr('Install & Restart'), cancelLabel: tr('Later') });
-    if (ok) { toast(tr('Downloading update…')); await invoke('install_update'); }
-  } catch (e) { if (manual) showError(tr('Couldn’t check for updates: ') + e); }
+    const saved = JSON.parse(localStorage.updateFound || 'null');
+    if (saved && saved.from === info.version) updFound = saved;
+  } catch {}
+}).catch(() => {});
+
+function checkedWhen(ms) {
+  const d = new Date(ms);
+  const day = (t) => new Date(t).toDateString();
+  const time = d.toLocaleTimeString(I18N.locale, { hour: 'numeric', minute: '2-digit' });
+  if (day(d) === day(Date.now())) return tr('Last checked today at {time}', { time });
+  if (day(d) === day(Date.now() - DAY)) return tr('Last checked yesterday at {time}', { time });
+  return tr('Last checked on {date}', { date: d.toLocaleDateString(I18N.locale, { day: 'numeric', month: 'long', year: 'numeric' }) });
 }
-$('#updCheck').onclick = () => checkUpdates(true);
+
+/** Release notes are Markdown from GitHub; shown as plain text. */
+function plainNotes(md) {
+  return String(md || '')
+    .replace(/\r/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^(\s*)[*-]\s+/gm, '$1• ')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    .trim();
+}
+
+function paintUpdates() {
+  $('#updRow').classList.toggle('hidden', !updInfo.enabled);
+  $('#updDot').classList.toggle('hidden', !updFound);
+  const current = tr('Version {v}', { v: I18N.ltr(updInfo.version) });
+  const last = Number(localStorage.lastUpdateCheck || 0);
+  $('#updText').textContent = [
+    current,
+    updFound && tr('Version {v} is available', { v: I18N.ltr(updFound.version) }),
+    last ? checkedWhen(last) : tr('Not checked yet'),
+  ].filter(Boolean).join(' · ');
+
+  if (!updView) return;
+  const running = updView === 'downloading' || updView === 'installing';
+  const v = updFound ? I18N.ltr(updFound.version) : '';
+  $('#updTitle').textContent = {
+    checking: () => tr('Checking for updates…'),
+    current: () => tr('You’re up to date'),
+    available: () => tr('Cuecast {v} is available', { v }),
+    downloading: () => tr('Updating to Cuecast {v}', { v }),
+    installing: () => tr('Updating to Cuecast {v}', { v }),
+    failed: () => tr('Couldn’t check for updates'),
+    notInstalled: () => tr('Cuecast wasn’t updated'),
+  }[updView]();
+  $('#updSub').textContent = updView === 'available' || running ? tr('You have version {v}.', { v: I18N.ltr(updInfo.version) }) : current;
+  const notes = updView === 'available' ? plainNotes(updFound.notes) : '';
+  $('#updNotes').textContent = notes;
+  $('#updNotes').classList.toggle('hidden', !notes);
+
+  const known = updProgress && updProgress.total > 0;
+  const pct = known ? Math.min(100, Math.floor((updProgress.done / updProgress.total) * 100)) : 0;
+  const waiting = updView === 'checking' || updView === 'installing' || (running && !known);
+  $('#updRun').classList.toggle('hidden', !running && updView !== 'checking');
+  $('#updProgress').classList.toggle('wait', waiting);
+  $('#updBar').style.width = waiting ? '' : pct + '%';
+  if (waiting) $('#updProgress').removeAttribute('aria-valuenow');
+  else $('#updProgress').setAttribute('aria-valuenow', pct);
+  $('#updStatus').textContent = updView === 'downloading' ? tr('Downloading…') : updView === 'installing' ? tr('Installing… Cuecast will reopen by itself.') : '';
+  $('#updPct').textContent = updView !== 'downloading' || !updProgress ? '' : known ? I18N.ltr(pct + '%') : I18N.ltr((updProgress.done / 1e6).toFixed(0) + ' MB');
+
+  $('#updError').textContent = updError ? tr(updError) : '';
+  const next = { available: 'Install and Relaunch', failed: 'Try Again', notInstalled: 'Try Again' }[updView];
+  $('#updGo').textContent = next ? tr(next) : '';
+  $('#updGo').classList.toggle('hidden', !next);
+  $('#updClose').textContent = tr({ available: 'Later', checking: 'Cancel', downloading: 'Cancel', current: 'OK' }[updView] || 'Close');
+  $('#updClose').classList.toggle('hidden', updView === 'installing');
+}
+
+function showUpdates(view, error = '') {
+  updView = view;
+  updError = error;
+  paintUpdates();
+  $('#updOverlay').classList.add('show');
+  const button = $('#updGo').classList.contains('hidden') ? $('#updClose') : $('#updGo');
+  setTimeout(() => button.focus(), 50);
+}
+
+async function fetchUpdate() {
+  localStorage.lastUpdateTry = Date.now();
+  const found = await invoke('check_update');
+  localStorage.lastUpdateCheck = Date.now();
+  updFound = found;
+  if (found) localStorage.updateFound = JSON.stringify({ ...found, from: updInfo.version });
+  else localStorage.removeItem('updateFound');
+}
+
+async function checkUpdates() {
+  await updInfoReady;
+  if (!updInfo.enabled) return;
+  if (['checking', 'downloading', 'installing'].includes(updView)) return;
+  const request = ++updRequest;
+  showUpdates('checking');
+  let view;
+  let error = '';
+  try {
+    await fetchUpdate();
+    view = updFound ? 'available' : 'current';
+  } catch (e) {
+    view = 'failed';
+    error = String(e);
+  }
+  if (request === updRequest) showUpdates(view, error);
+  else paintUpdates();
+}
+
+async function checkUpdatesQuietly() {
+  await updInfoReady;
+  paintUpdates();
+  if (!updInfo.enabled || updView || Date.now() - Number(localStorage.lastUpdateTry || 0) < DAY) return;
+  await fetchUpdate().catch(() => {});
+  paintUpdates();
+}
+
+async function installUpdate() {
+  updProgress = null;
+  showUpdates('downloading');
+  try {
+    await invoke('install_update');
+  } catch (e) {
+    if (String(e) === 'cancelled') hideUpdates();
+    else showUpdates('notInstalled', String(e));
+  }
+}
+
+function hideUpdates() {
+  updRequest++;
+  updView = '';
+  $('#updOverlay').classList.remove('show');
+}
+function closeUpdates() {
+  if (updView === 'installing') return;
+  if (updView === 'downloading') invoke('cancel_update');
+  else hideUpdates();
+}
+
+$('#updCheck').onclick = checkUpdates;
+$('#updClose').onclick = closeUpdates;
+$('#updGo').onclick = () => (updView === 'failed' ? checkUpdates() : installUpdate());
+listen('update-progress', (e) => {
+  if (updView !== 'downloading') return;
+  if (e.payload.installing) showUpdates('installing');
+  else { updProgress = e.payload; paintUpdates(); }
+});
 
 // ------------------------------------------------------------------ recording lifecycle
 async function showDone(path) {
@@ -1093,6 +1232,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   $('#doneOverlay').classList.remove('show');
   if (!exp.running) closeExport();
+  if (updView && updView !== 'downloading') closeUpdates();
 });
 
 // ------------------------------------------------------------------ export
@@ -1431,7 +1571,7 @@ function repaintLanguage() {
   if (meter.stream) $('#micTest').textContent = tr('Stop');
   else startMeter(false);
   if (exp.plan && $('#exportOverlay').classList.contains('show')) renderExportPresets();
-  paintUpdText();
+  paintUpdates();
   loadLibrary();
 }
 I18N.onChange(() => {
@@ -1469,6 +1609,13 @@ I18N.onChange(() => {
   listen('open-project', (e) => openProject(e.payload));
   invoke('mcp_ready').catch(() => {});
   invoke('take_pending_open').then(openProject);
+  const menuAction = async () => {
+    const action = await invoke('take_menu_action');
+    if (action === 'settings') go('settings');
+    if (action === 'update') checkUpdates();
+  };
+  listen('menu-action', menuAction);
+  menuAction();
   invoke('debug_ui').then(async (d) => {
     if (!d) return;
     if (d.noanim) { const st = document.createElement('style'); st.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}'; document.head.appendChild(st); }
@@ -1486,7 +1633,7 @@ I18N.onChange(() => {
     mainShown = true;
     pumpThumbs();
     startMeter(false);
-    checkUpdates(false);
+    checkUpdatesQuietly();
     setTimeout(async () => {
       for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);
       loadLibrary();

@@ -412,6 +412,19 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px;
 .modal .actions { display: flex; gap: 8px; }
 .modal .actions .btn { flex: 1; }
 
+/* Updates */
+.upd-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); margin-inline-start: auto; }
+.upd-head { display: flex; gap: 14px; align-items: center; }
+.upd-head img { width: 52px; height: 52px; filter: drop-shadow(0 4px 10px rgba(124, 58, 237, .28)); }
+.upd-head .d { color: var(--text-2); margin-top: 3px; }
+.upd-notes { margin-top: 16px; padding: 12px 14px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: var(--text-2); background: var(--panel-2); border-radius: var(--radius-sm); user-select: text; -webkit-user-select: text; }
+#updRun { margin-top: 18px; }
+#updRun .ex-status { min-height: 16px; }
+.upd .form-error:empty { display: none; }
+.upd .actions { margin-top: 18px; }
+.ex-progress.wait > div { width: 35%; transition: none; animation: updWait 1.2s ease-in-out infinite alternate; }
+@keyframes updWait { from { margin-inline-start: 0; } to { margin-inline-start: 65%; } }
+
 .spinner { width: 42px; height: 42px; border-radius: 50%; border: 3px solid rgba(124, 58, 237, .18); border-top-color: var(--accent); animation: spin .8s linear infinite; margin: 0 auto 14px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .processing { text-align: center; background: #fff; padding: 26px 34px; border-radius: 18px; box-shadow: 0 30px 80px rgba(40, 20, 100, .22); }

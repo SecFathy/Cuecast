@@ -15,6 +15,7 @@ mod profiles;
 mod project;
 mod shortcuts;
 mod sideaudio;
+mod updates;
 mod youtube;
 
 use std::path::{Path, PathBuf};
@@ -24,7 +25,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
+use tauri::menu::{
+    AboutMetadata, CheckMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
+};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
@@ -1006,6 +1009,9 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
     let app = app.clone();
     let st = app.state::<AppState>();
     {
+        if updates::installing() {
+            return Err("Cuecast is installing an update.".into());
+        }
         if !media::permissions().screen {
             media::request_permission("screen");
             return Err("Cuecast needs Screen Recording permission. Enable it in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Cuecast.".into());
@@ -2337,13 +2343,17 @@ fn start_export(
 
     let id = EXPORT_ID.fetch_add(1, Ordering::SeqCst);
     {
+        let mut exports = capture::lock(&EXPORTS);
+        if updates::installing() {
+            return Err("Cuecast is installing an update.".into());
+        }
         let mut dests = capture::lock(&EXPORT_DESTS);
         if dests.iter().any(|(_, d)| d == &dest) {
             return Err("Another export is already saving to this file. Wait for it to finish, or choose another name.".into());
         }
         dests.push((id, dest.clone()));
+        exports.push((id, cancel.clone()));
     }
-    capture::lock(&EXPORTS).push((id, cancel.clone()));
     log::info!(
         "export {id}: {} ({}{})",
         args.preset,
@@ -2588,53 +2598,6 @@ fn return_focus(app: AppHandle) {
     }
 }
 
-/// Update feed, set at build time: `CUECAST_UPDATE_URL=https://…/latest.json`.
-const UPDATE_URL: Option<&str> = option_env!("CUECAST_UPDATE_URL");
-
-fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let url = UPDATE_URL.ok_or("Updates aren’t set up in this build.")?;
-    app.updater_builder()
-        .endpoints(vec![url
-            .parse()
-            .map_err(|e: url::ParseError| e.to_string())?])
-        .map_err(|e| e.to_string())?
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-/// Returns the new version if one is available.
-#[tauri::command]
-async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
-    if UPDATE_URL.is_none() {
-        return Ok(None);
-    }
-    let update = updater(&app)?.check().await.map_err(|e| e.to_string())?;
-    Ok(update.map(|u| u.version))
-}
-
-#[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
-    if must_save_before_quit() || app.state::<AppState>().busy.load(Ordering::SeqCst) {
-        return Err("Finish the recording before updating.".into());
-    }
-    let Some(update) = updater(&app)?.check().await.map_err(|e| e.to_string())? else {
-        return Err("Cuecast is already up to date.".into());
-    };
-    log::info!("installing update {}", update.version);
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
-    desktop::restore_icons();
-    app.restart();
-}
-
-#[tauri::command]
-fn updates_enabled() -> bool {
-    UPDATE_URL.is_some()
-}
-
 #[tauri::command]
 fn open_acknowledgements(app: AppHandle) -> Result<(), String> {
     let path = app
@@ -2757,7 +2720,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         None::<&str>,
     )?;
-    Menu::with_items(
+    let menu = Menu::with_items(
         app,
         &[
             &record,
@@ -2770,12 +2733,80 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &at_login,
             &quit,
         ],
-    )
+    )?;
+    if updates::enabled() {
+        menu.insert(&update_item(app, "tray-update")?, 7)?;
+    }
+    Ok(menu)
+}
+
+/// The standard macOS menu with Cuecast's own app menu.
+fn standard_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let about = PredefinedMenuItem::about(
+        app,
+        Some(i18n::tr("About Cuecast")),
+        Some(AboutMetadata {
+            name: Some("Cuecast".into()),
+            version: Some(app.package_info().version.to_string()),
+            copyright: app.config().bundle.copyright.clone(),
+            ..Default::default()
+        }),
+    )?;
+    let settings = MenuItem::with_id(
+        app,
+        "app-settings",
+        i18n::tr("Settings…"),
+        true,
+        Some("Cmd+,"),
+    )?;
+    let app_menu = Submenu::with_items(
+        app,
+        "Cuecast",
+        true,
+        &[
+            &about,
+            &PredefinedMenuItem::separator(app)?,
+            &settings,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, Some(i18n::tr("Services")))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, Some(i18n::tr("Hide Cuecast")))?,
+            &PredefinedMenuItem::hide_others(app, Some(i18n::tr("Hide Others")))?,
+            &PredefinedMenuItem::show_all(app, Some(i18n::tr("Show All")))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some(i18n::tr("Quit Cuecast")))?,
+        ],
+    )?;
+    if updates::enabled() {
+        app_menu.insert(&update_item(app, "app-update")?, 1)?;
+    }
+    let menu = Menu::default(app)?;
+    menu.remove_at(0)?;
+    menu.prepend(&app_menu)?;
+    Ok(menu)
+}
+
+fn update_item(app: &AppHandle, id: &str) -> tauri::Result<MenuItem<tauri::Wry>> {
+    MenuItem::with_id(app, id, i18n::tr("Check for Updates…"), true, None::<&str>)
+}
+
+/// What the main window should do for a menu item, kept until it has loaded.
+static MENU_ACTION: Mutex<Option<&'static str>> = Mutex::new(None);
+
+fn menu_action(app: &AppHandle, action: &'static str) {
+    *capture::lock(&MENU_ACTION) = Some(action);
+    show_main(app);
+    let _ = app.emit_to("main", "menu-action", ());
+}
+
+#[tauri::command]
+fn take_menu_action() -> Option<&'static str> {
+    capture::lock(&MENU_ACTION).take()
 }
 
 /// The window menu: the standard macOS menu with Profiles at the top of File.
 fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = Menu::default(app)?;
+    let menu = standard_menu(app)?;
     let state = profiles::profiles_state(app.clone());
     let active = state["active"].as_str().unwrap_or("");
     let profiles_menu = Submenu::with_id(app, "menu-profiles", i18n::tr("Profiles"), true)?;
@@ -2854,6 +2885,8 @@ pub(crate) fn refresh_app_menu(app: &AppHandle) {
 
 fn app_menu_clicked(app: &AppHandle, id: &str) {
     match id {
+        "app-update" => menu_action(app, "update"),
+        "app-settings" => menu_action(app, "settings"),
         "menu-profile-new" | "menu-profile-manage" => {
             show_main(app);
             let what = if id == "menu-profile-new" {
@@ -2931,6 +2964,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             "tray-show" => show_main(app),
             "tray-folder" => open_output_dir(app.clone()),
             "tray-login" => tray_login_clicked(app),
+            "tray-update" => menu_action(app, "update"),
             "tray-quit" => graceful_quit(app),
             _ => {}
         })
@@ -3464,9 +3498,11 @@ fn main() {
             open_log_folder,
             take_notices,
             return_focus,
-            check_update,
-            install_update,
-            updates_enabled,
+            updates::update_info,
+            updates::check_update,
+            updates::install_update,
+            updates::cancel_update,
+            take_menu_action,
             open_acknowledgements,
         ])
         .build(tauri::generate_context!())

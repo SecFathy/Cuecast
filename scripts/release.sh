@@ -6,7 +6,8 @@
 #   notarization, either:    APPLE_ID + APPLE_PASSWORD (app-specific password) + APPLE_TEAM_ID
 #                        or: APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_PATH
 # Optional (auto-updates):
-#   CUECAST_UPDATE_URL       https://your-host/cuecast/latest.json  (where you'll upload latest.json)
+#   CUECAST_UPDATE_URL       https://your-host/cuecast/latest.json  (where you'll upload latest.json).
+#                            Without it the app checks GitHub Releases, but no update files are made.
 #   CUECAST_DOWNLOAD_BASE    https://your-host/cuecast/             (where you'll upload the .app.tar.gz)
 #   TAURI_SIGNING_PRIVATE_KEY_PATH  defaults to ~/.tauri/cuecast-updater.key (keep it secret, back it up)
 #

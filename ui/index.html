@@ -21,7 +21,7 @@
     <button class="nav-item" data-page="courses"><i data-icon="course"></i>Courses</button>
 
     <div class="sidebar-footer">
-      <button class="nav-item" data-page="settings"><i data-icon="settings"></i>Settings</button>
+      <button class="nav-item" data-page="settings"><i data-icon="settings"></i>Settings<span class="upd-dot hidden" id="updDot" role="img" title="Update available" aria-label="Update available"></span></button>
     </div>
   </aside>
 
@@ -399,7 +399,7 @@
 
         <div class="section-title">Support</div>
         <div class="card">
-          <div class="row hidden" id="updRow"><div class="label"><div class="t">Updates</div><div class="d" id="updText">Check whether a newer version is available</div></div><button class="btn sm" id="updCheck">Check for Updates</button></div>
+          <div class="row hidden" id="updRow"><div class="label"><div class="t">Updates</div><div class="d" id="updText"></div></div><button class="btn sm" id="updCheck">Check for Updates…</button></div>
           <div class="row"><div class="label"><div class="t">Diagnostic logs</div><div class="d">Attach these when reporting a problem</div></div><button class="btn sm" id="openLogs">Show Logs</button></div>
           <div class="row"><div class="label"><div class="t">Acknowledgements</div><div class="d">Open-source software used by Cuecast</div></div><button class="btn sm" id="openAck">View</button></div>
         </div>
@@ -566,6 +566,23 @@
       <li>Create a <button class="link-btn" data-setup="client">client</button> of type <b>Desktop app</b> and download its JSON file.</li>
     </ol>
     <div class="actions"><button class="btn" id="csSetupClose">Close</button><button class="btn primary" id="csImport"><i data-icon="folder"></i>Choose client file…</button></div>
+  </div>
+</div>
+
+<!-- updates -->
+<div class="overlay" id="updOverlay">
+  <div class="modal upd" role="dialog" aria-modal="true" aria-labelledby="updTitle">
+    <div class="upd-head">
+      <img src="assets/icon.png" alt="" />
+      <div><h2 id="updTitle" aria-live="polite"></h2><div class="d" id="updSub"></div></div>
+    </div>
+    <div class="upd-notes hidden" id="updNotes" dir="auto" tabindex="0" role="region" aria-label="Release notes"></div>
+    <div class="hidden" id="updRun">
+      <div class="ex-progress" id="updProgress" role="progressbar" aria-labelledby="updStatus" aria-valuemin="0" aria-valuemax="100"><div id="updBar"></div></div>
+      <div class="ex-status"><span id="updStatus"></span><span id="updPct"></span></div>
+    </div>
+    <div class="form-error" id="updError" role="alert"></div>
+    <div class="actions"><button class="btn" id="updClose"></button><button class="btn primary" id="updGo"></button></div>
   </div>
 </div>
 

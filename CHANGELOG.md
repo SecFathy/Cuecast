@@ -7,6 +7,9 @@ Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no 
 ### Added
 - Profiles: save your setup as a named profile, such as a YouTube channel's or a high-quality one, and switch to it in one click from the Record page or File › Profiles. Create, edit, update, rename and delete them in Settings → Profiles. A profile sets only the parts you choose, and AI apps can manage and apply profiles too.
 - AI apps can now control everything in Cuecast: the language, menu bar and Dock icons, Open at Login and the recordings folder through `update_settings`, plus new tools to rename, delete and connect courses to Drive (`manage_course`), sign in to Google and import the client file (`google`), remove YouTube channels (`youtube_remove_channel`), and open folders, check for updates, relaunch or quit (`app`). They can turn their own access off, but only you can turn it on.
+- **Check for Updates…** in the app menu, the menu bar icon and Settings → Support. It shows the release notes, then downloads, installs and reopens Cuecast. Cuecast also checks quietly once a day and only shows a dot on Settings. (Abdelrahman Mohamed)
+- Settings… (⌘,) in the app menu. (Abdelrahman Mohamed)
+- The release workflow publishes signed update files when the signing key is set. (Abdelrahman Mohamed)
 - Arabic, with a right-to-left layout. Settings → Language follows the Mac or picks English or Arabic, and switches live. (Abdelrahman Mohamed)
 - Open at Login, and the choice of showing Cuecast in the menu bar, the Dock or both. At login it opens hidden. (Abdelrahman Mohamed)
 - A one-step install script, and a workflow that attaches a universal DMG to each GitHub release. (Abdelrahman Mohamed)
