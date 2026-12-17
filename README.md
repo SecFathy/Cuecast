@@ -43,6 +43,8 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 - **Pause and resume** without re-encoding. Paused time is cut out of the final video.
 - **Recording bar** with timer, pause, stop, restart, discard and teleprompter controls, plus a menu bar icon and an optional 3 or 5 second countdown.
 - **Extras**: highlight clicks, show or hide the cursor, and hide desktop icons while you record.
+- **Stays out of the way**: open at login, hidden, and keep Cuecast in the menu bar, the Dock or both.
+- **English or Arabic**, with a full right-to-left layout. It follows your Mac's language, or pick one in Settings.
 
 ### Teleprompter
 

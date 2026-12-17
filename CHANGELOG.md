@@ -5,6 +5,9 @@ Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no 
 ## Unreleased
 
 ### Added
+- Arabic, with a right-to-left layout. Settings → Language follows the Mac or picks English or Arabic, and switches live. (Abdelrahman Mohamed)
+- Open at Login, and the choice of showing Cuecast in the menu bar, the Dock or both. At login it opens hidden. (Abdelrahman Mohamed)
+- A one-step install script, and a workflow that attaches a universal DMG to each GitHub release. (Abdelrahman Mohamed)
 - **Control Cuecast from Claude, Codex or OpenCode**: a built-in MCP server lets AI apps record, pause, stop, write the teleprompter script, change settings and shortcuts, export, manage courses and upload to YouTube. It's off until you turn it on in Settings → AI apps, which has a copy button for each app.
 - **Publish to YouTube** from the export window: choose the channel, title, description, who can watch and whether it's made for kids. Uploads start as Private unless you change it.
 - Several YouTube channels, each with its own sign-in.
@@ -16,6 +19,7 @@ Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no 
 - Google sign-in also asks for "openid", which only tells Cuecast which Google account each sign-in belongs to.
 
 ### Fixed
+- Lint errors on current stable Rust that failed every CI run. (Abdelrahman Mohamed)
 - Discarding or restarting during the countdown no longer throws away the next recording; it cancels the countdown.
 - Choosing Quit while a recording was still starting could leave it unsaved.
 - Two exports to the same file name no longer break each other.
