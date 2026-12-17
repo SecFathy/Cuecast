@@ -39,6 +39,9 @@ const INSTALL_FAILED: &str =
 const CHECK_FAILED: &str = "Couldn’t check for updates. Try again later.";
 const RECORDING: &str = "Finish the recording before updating.";
 const EXPORTING: &str = "Wait for the current export to finish.";
+const UPLOADING: &str = "Wait for the uploads to Google Drive and YouTube to finish.";
+const OTHER_VERSION: &str =
+    "A different version was found since you looked. Check for updates again.";
 const UP_TO_DATE: &str = "Cuecast is already up to date.";
 const ALREADY_UPDATING: &str = "Cuecast is already being updated.";
 const CANCELLED: &str = "cancelled";
@@ -60,14 +63,26 @@ pub fn installing() -> bool {
 
 /// Why Cuecast can't be updated right now, if it can't.
 pub fn blocker(app: &AppHandle) -> Option<&'static str> {
-    if crate::must_save_before_quit() || app.state::<crate::AppState>().busy.load(Ordering::SeqCst)
-    {
+    // `busy` first: it is on from before a recording starts until the recording
+    // is live, so checking it before "recording" leaves no gap for a start to slip
+    // through. A start that hasn't set `busy` yet sees `installing()` and stops.
+    let starting = app.state::<crate::AppState>().busy.load(Ordering::SeqCst);
+    if starting || crate::must_save_before_quit() {
         Some(RECORDING)
     } else if !capture::lock(&crate::EXPORTS).is_empty() {
         Some(EXPORTING)
+    } else if crate::youtube::uploading() || crate::courses::uploading() {
+        Some(UPLOADING)
     } else {
         None
     }
+}
+
+/// Why the last update attempt failed, until the next attempt.
+static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_failure() -> Option<String> {
+    capture::lock(&LAST_FAILURE).clone()
 }
 
 /// What to tell the user about an updater error; the log keeps the details.
@@ -128,19 +143,26 @@ pub async fn check_update(app: AppHandle) -> Result<Option<Value>, String> {
 }
 
 /// Downloads and installs the update found by `check_update` (or looks for one
-/// if none was found yet), then relaunches.
+/// if none was found yet), then relaunches. `version` is the one the user saw:
+/// if a later check found another, nothing is installed without asking again.
 /// Reports "update-progress" events while it runs.
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(app: AppHandle, version: Option<String>) -> Result<(), String> {
     if UPDATING.swap(true, Ordering::SeqCst) {
         return Err(ALREADY_UPDATING.into());
     }
-    let result = run_update(app).await;
+    *capture::lock(&LAST_FAILURE) = None;
+    let result = run_update(app, version).await;
     UPDATING.store(false, Ordering::SeqCst);
+    if let Err(e) = &result {
+        if e != CANCELLED {
+            *capture::lock(&LAST_FAILURE) = Some(e.clone());
+        }
+    }
     result
 }
 
-async fn run_update(app: AppHandle) -> Result<(), String> {
+async fn run_update(app: AppHandle, version: Option<String>) -> Result<(), String> {
     if let Some(reason) = blocker(&app) {
         return Err(reason.into());
     }
@@ -148,6 +170,9 @@ async fn run_update(app: AppHandle) -> Result<(), String> {
         check_update(app.clone()).await?;
     }
     let update = capture::lock(&FOUND).clone().ok_or(UP_TO_DATE)?;
+    if version.is_some_and(|v| v != update.version) {
+        return Err(OTHER_VERSION.into());
+    }
     log::info!("downloading update {}", update.version);
     let bytes = download(&app, update.clone()).await?;
 

@@ -126,6 +126,15 @@ pub fn init(dir: &Path) {
     *lock(&STORE) = Some(store);
 }
 
+/// Whether a video is being prepared or uploaded right now.
+pub fn uploading() -> bool {
+    with_store(|s| {
+        s.videos
+            .iter()
+            .any(|v| ["exporting", "waiting", "uploading"].contains(&v.status.as_str()))
+    })
+}
+
 fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     f(lock(&STORE).get_or_insert_with(Store::default))
 }

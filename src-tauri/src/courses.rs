@@ -111,6 +111,17 @@ pub fn init(dir: &Path) {
     *lock(&STORE) = Some(store);
 }
 
+/// Whether a tutorial is being prepared or uploaded to Drive right now.
+pub fn uploading() -> bool {
+    with_store(|s| {
+        s.courses.iter().any(|c| {
+            c.tutorials
+                .iter()
+                .any(|t| ["exporting", "waiting", "uploading"].contains(&t.status.as_str()))
+        })
+    })
+}
+
 fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     f(lock(&STORE).get_or_insert_with(Store::default))
 }

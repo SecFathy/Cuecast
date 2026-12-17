@@ -1103,18 +1103,19 @@ function paintUpdates() {
 
   if (!updView) return;
   const running = updView === 'downloading' || updView === 'installing';
-  const v = updFound ? I18N.ltr(updFound.version) : '';
+  const named = I18N.ltr('Cuecast' + (updFound ? ' ' + updFound.version : ''));
   $('#updTitle').textContent = {
     checking: () => tr('Checking for updates…'),
     current: () => tr('You’re up to date'),
-    available: () => tr('Cuecast {v} is available', { v }),
-    downloading: () => tr('Updating to Cuecast {v}', { v }),
-    installing: () => tr('Updating to Cuecast {v}', { v }),
+    // "Cuecast 1.0.1" as one left-to-right piece, so Arabic keeps it in order.
+    available: () => tr('{app} is available', { app: named }),
+    downloading: () => tr('Updating to {app}', { app: named }),
+    installing: () => tr('Updating to {app}', { app: named }),
     failed: () => tr('Couldn’t check for updates'),
     notInstalled: () => tr('Cuecast wasn’t updated'),
   }[updView]();
   $('#updSub').textContent = updView === 'available' || running ? tr('You have version {v}.', { v: I18N.ltr(updInfo.version) }) : current;
-  const notes = updView === 'available' ? plainNotes(updFound.notes) : '';
+  const notes = updView === 'available' && updFound ? plainNotes(updFound.notes) : '';
   $('#updNotes').textContent = notes;
   $('#updNotes').classList.toggle('hidden', !notes);
 
@@ -1137,7 +1138,9 @@ function paintUpdates() {
   $('#updClose').classList.toggle('hidden', updView === 'installing');
 }
 
+let updOpener = null;
 function showUpdates(view, error = '') {
+  if (!$('#updOverlay').classList.contains('show')) updOpener = document.activeElement;
   updView = view;
   updError = error;
   paintUpdates();
@@ -1146,13 +1149,20 @@ function showUpdates(view, error = '') {
   setTimeout(() => button.focus(), 50);
 }
 
-async function fetchUpdate() {
-  localStorage.lastUpdateTry = Date.now();
-  const found = await invoke('check_update');
-  localStorage.lastUpdateCheck = Date.now();
-  updFound = found;
-  if (found) localStorage.updateFound = JSON.stringify({ ...found, from: updInfo.version });
-  else localStorage.removeItem('updateFound');
+// One check at a time: the quiet one at launch and one asked for meanwhile share
+// it, so an older answer can never land after a newer one.
+let updPending = null;
+function fetchUpdate() {
+  if (updPending) return updPending;
+  updPending = (async () => {
+    localStorage.lastUpdateTry = Date.now();
+    const found = await invoke('check_update');
+    localStorage.lastUpdateCheck = Date.now();
+    updFound = found;
+    if (found) localStorage.updateFound = JSON.stringify({ ...found, from: updInfo.version });
+    else localStorage.removeItem('updateFound');
+  })().finally(() => { updPending = null; });
+  return updPending;
 }
 
 async function checkUpdates() {
@@ -1186,7 +1196,8 @@ async function installUpdate() {
   updProgress = null;
   showUpdates('downloading');
   try {
-    await invoke('install_update');
+    // Exactly the version shown; if another turned up since, the app says so.
+    await invoke('install_update', { version: updFound ? updFound.version : null });
   } catch (e) {
     if (String(e) === 'cancelled') hideUpdates();
     else showUpdates('notInstalled', String(e));
@@ -1197,6 +1208,8 @@ function hideUpdates() {
   updRequest++;
   updView = '';
   $('#updOverlay').classList.remove('show');
+  if (updOpener && document.contains(updOpener)) updOpener.focus();
+  updOpener = null;
 }
 function closeUpdates() {
   if (updView === 'installing') return;
@@ -1206,11 +1219,27 @@ function closeUpdates() {
 
 $('#updCheck').onclick = checkUpdates;
 $('#updClose').onclick = closeUpdates;
-$('#updGo').onclick = () => (updView === 'failed' ? checkUpdates() : installUpdate());
+// After a failure, look again first: the version may have changed.
+$('#updGo').onclick = () => (updView === 'available' ? installUpdate() : checkUpdates());
 listen('update-progress', (e) => {
   if (updView !== 'downloading') return;
   if (e.payload.installing) showUpdates('installing');
   else { updProgress = e.payload; paintUpdates(); }
+});
+
+// Tab stays inside the dialog on top, so keys can't reach the page behind it.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab') return;
+  const open = $$('.overlay.show');
+  const top = open[open.length - 1];
+  if (!top) return;
+  const items = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', top)
+    .filter((el) => !el.disabled && el.offsetParent !== null);
+  const first = items[0], last = items[items.length - 1];
+  if (!items.length) e.preventDefault();
+  else if (!top.contains(document.activeElement)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 });
 
 // ------------------------------------------------------------------ recording lifecycle

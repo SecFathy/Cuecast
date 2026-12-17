@@ -727,6 +727,8 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
         "update_settings" => {
             let mut patch = check_settings(a.get("settings").unwrap_or(&Value::Null))?;
             let o = patch.as_object_mut().ok_or("Nothing to change.")?;
+            let display = o.get("display_id").and_then(Value::as_u64);
+            attach_area(app, o, display)?;
             let login = o.remove("open_at_login").and_then(|v| v.as_bool());
             let turn_off = o.remove(SETTING).is_some();
             let shown = |k: &str| match o.get(k) {
@@ -1182,12 +1184,15 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                 if !crate::updates::enabled() {
                     return text("This build doesn't check for updates. New versions are on GitHub: https://github.com/SecFathy/Cuecast/releases");
                 }
+                let failed = crate::updates::last_failure()
+                    .map(|e| format!(" The last update attempt failed: {e}"))
+                    .unwrap_or_default();
                 match block(crate::updates::check_update(app.clone()))? {
                     Some(u) => text(format!(
-                        "Cuecast {} is available. install_update installs it.",
+                        "Cuecast {} is available. install_update installs it.{failed}",
                         u["version"].as_str().unwrap_or_default()
                     )),
-                    None => text("Cuecast is up to date."),
+                    None => text(format!("Cuecast is up to date.{failed}")),
                 }
             }
             "install_update" => {
@@ -1199,13 +1204,29 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                 if let Some(reason) = crate::updates::blocker(app) {
                     return Err(reason.into());
                 }
+                // Find out first which version it is, then wait a while for the
+                // outcome, so a failure reaches the AI app instead of only the log.
+                // All within 50 s: clients give up on a tool after 60.
+                let began = Instant::now();
+                let Some(found) = block(crate::updates::check_update(app.clone()))? else {
+                    return text("Cuecast is up to date.");
+                };
+                let version = found["version"].as_str().unwrap_or_default().to_string();
+                let (tx, rx) = channel();
                 let app = app.clone();
+                let v = version.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = block(crate::updates::install_update(app)) {
+                    let r = block(crate::updates::install_update(app, Some(v)));
+                    if let Err(e) = &r {
                         log::warn!("update from an AI app: {e}");
                     }
+                    let _ = tx.send(r);
                 });
-                text("Installing the update. Cuecast restarts when it's done, which ends this connection.")
+                match rx.recv_timeout(Duration::from_secs(50).saturating_sub(began.elapsed())) {
+                    Ok(Err(e)) => Err(format!("Cuecast {version} wasn't installed: {e}")),
+                    // Ok(Ok) never comes back: the app restarts first.
+                    _ => text(format!("Installing Cuecast {version}. Cuecast restarts when it's done, which ends this connection. If it doesn't, check_for_updates says why.")),
+                }
             }
             "relaunch" => {
                 if crate::must_save_before_quit() {
@@ -1510,6 +1531,44 @@ fn check_settings(patch: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// An area belongs to a display, and the window drops one that names none: fill
+/// in the display (the one given, the current one or the main one) and check it fits.
+fn attach_area(
+    app: &AppHandle,
+    patch: &mut serde_json::Map<String, Value>,
+    display: Option<u64>,
+) -> Result<(), String> {
+    let Some(area) = patch.get("area").cloned().filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let sources = block(crate::list_sources())?;
+    let want = display
+        .or_else(|| area["display_id"].as_u64())
+        .or_else(|| crate::setting(app, "display_id").as_u64());
+    let d = sources
+        .displays
+        .iter()
+        .find(|d| Some(d.id as u64) == want)
+        .or_else(|| sources.displays.iter().find(|d| d.is_main))
+        .or(sources.displays.first())
+        .ok_or("No screen is available to record. The Mac may be locked or its displays asleep.")?;
+    let n = |k: &str| area[k].as_f64().unwrap_or(-1.0);
+    let (x, y, w, h) = (n("x"), n("y"), n("width"), n("height"));
+    if x < 0.0 || y < 0.0 || w < 64.0 || h < 64.0 || x + w > d.width + 1.0 || y + h > d.height + 1.0
+    {
+        return Err(format!(
+            "The area must be at least 64 × 64 points and fit on the display ({} × {} points).",
+            d.width, d.height
+        ));
+    }
+    patch.insert(
+        "area".into(),
+        json!({ "x": x, "y": y, "width": w, "height": h, "display_id": d.id }),
+    );
+    patch.insert("display_id".into(), json!(d.id));
+    Ok(())
+}
+
 fn start(app: &AppHandle, a: &Value) -> Out {
     let status = crate::recording_status(app.clone());
     if status["state"] != "idle" {
@@ -1550,6 +1609,7 @@ fn start(app: &AppHandle, a: &Value) -> Out {
             return Err("That display isn't connected. Use list_sources.".into());
         }
     }
+    attach_area(app, &mut patch, a["display_id"].as_u64())?;
     if !patch.is_empty() {
         let checked = check_settings(&Value::Object(patch))?;
         save(app, checked);
