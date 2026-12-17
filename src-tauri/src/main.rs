@@ -5,6 +5,7 @@ mod capture;
 mod courses;
 mod desktop;
 mod google;
+mod login;
 mod mcp;
 mod media;
 mod native;
@@ -21,7 +22,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
@@ -82,6 +83,8 @@ fn default_settings() -> Value {
         "mic_id": "default",
         "claude_control": false,
         "camera_enabled": false,
+        "show_in_menu_bar": true,
+        "show_in_dock": true,
         "camera_id": "",
         "camera_shape": "circle",
         "camera_size": 220,
@@ -127,6 +130,13 @@ fn setting_all(app: &AppHandle) -> Value {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
+}
+
+fn normalize_presence(settings: &mut Value) {
+    let off = |k: &str| settings.get(k).and_then(Value::as_bool) == Some(false);
+    if off("show_in_menu_bar") && off("show_in_dock") {
+        settings["show_in_menu_bar"] = json!(true);
+    }
 }
 
 fn setting(app: &AppHandle, key: &str) -> Value {
@@ -226,6 +236,7 @@ fn set_settings(app: AppHandle, state: tauri::State<'_, AppState>, patch: Value)
         // Held while writing, so two saves can never mix their files or roll each other back.
         let mut s = state.settings.lock().unwrap_or_else(|p| p.into_inner());
         merge_json(&mut s, &patch);
+        normalize_presence(&mut s);
         if let Ok(text) = serde_json::to_string_pretty(&*s) {
             // Write-then-rename so a crash mid-write can never corrupt the settings.
             let tmp = state.settings_path.with_extension("json.tmp");
@@ -575,12 +586,22 @@ fn finish_area(app: AppHandle, area: Option<Value>) {
 // Recording
 // ---------------------------------------------------------------------------
 
+static MAIN_SHOWN: AtomicBool = AtomicBool::new(false);
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        if !MAIN_SHOWN.swap(true, Ordering::SeqCst) {
+            let _ = app.emit_to("main", "main-shown", ());
+        }
     }
+}
+
+#[tauri::command]
+fn main_window_shown() -> bool {
+    MAIN_SHOWN.load(Ordering::SeqCst)
 }
 
 fn close_window(app: &AppHandle, label: &str) {
@@ -772,6 +793,140 @@ fn set_tray_recording(app: &AppHandle, recording: bool) {
 
 static TRAY_RECORD_ITEM: Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>> = Mutex::new(None);
 static TRAY_PAUSE_ITEM: Mutex<Option<capture::SendBox<MenuItem<tauri::Wry>>>> = Mutex::new(None);
+static TRAY_LOGIN_ITEM: Mutex<Option<capture::SendBox<CheckMenuItem<tauri::Wry>>>> =
+    Mutex::new(None);
+
+fn tray_login_item() -> Option<CheckMenuItem<tauri::Wry>> {
+    capture::lock(&TRAY_LOGIN_ITEM)
+        .as_ref()
+        .map(|i| i.0.clone())
+}
+
+fn show_login_state(app: &AppHandle, state: login::State) {
+    if let Some(item) = tray_login_item() {
+        let _ = item.set_checked(state == login::State::On);
+        let _ = item.set_text(if state == login::State::NeedsApproval {
+            "Open at Login (Needs Approval)"
+        } else {
+            "Open at Login"
+        });
+    }
+    let _ = app.emit_to("main", "open-at-login", state.as_str());
+}
+
+fn sync_login_state(app: &AppHandle) -> login::State {
+    let state = login::state();
+    show_login_state(app, state);
+    state
+}
+
+#[tauri::command]
+fn get_open_at_login(app: AppHandle) -> &'static str {
+    sync_login_state(&app).as_str()
+}
+
+#[tauri::command]
+fn set_open_at_login(app: AppHandle, enabled: bool) -> Result<&'static str, String> {
+    let result = login::set_enabled(enabled);
+    let state = sync_login_state(&app);
+    result.map(|_| state.as_str())
+}
+
+#[tauri::command]
+fn open_login_items() {
+    login::open_login_items();
+}
+
+fn tray_login_clicked(app: &AppHandle) {
+    let want = tray_login_item()
+        .and_then(|i| i.is_checked().ok())
+        .unwrap_or_else(|| login::state() != login::State::On);
+    if let Err(e) = set_open_at_login(app.clone(), want) {
+        log::warn!("open at login: {e}");
+        show_main(app);
+        let _ = app.emit_to("main", "login-error", e);
+    }
+}
+
+static DOCK_SHOWN: AtomicBool = AtomicBool::new(true);
+
+fn activation_policy(dock: bool) -> tauri::ActivationPolicy {
+    if dock {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    }
+}
+
+fn apply_presence(app: &AppHandle) {
+    let menu_bar = setting(app, "show_in_menu_bar").as_bool().unwrap_or(true);
+    let dock = setting(app, "show_in_dock").as_bool().unwrap_or(true);
+    if let Some(tray) = app
+        .state::<AppState>()
+        .tray
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        let _ = tray.set_visible(menu_bar);
+    }
+    if DOCK_SHOWN.swap(dock, Ordering::SeqCst) != dock {
+        let _ = app.set_activation_policy(activation_policy(dock));
+        let main_visible = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if main_visible {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                show_main(&app);
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn set_presence(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    menu_bar: bool,
+    dock: bool,
+) -> Result<Value, String> {
+    if !menu_bar && !dock {
+        return Err("Cuecast has to stay in the menu bar or in the Dock.".into());
+    }
+    let full = set_settings(
+        app.clone(),
+        state,
+        json!({ "show_in_menu_bar": menu_bar, "show_in_dock": dock }),
+    );
+    apply_presence(&app);
+    Ok(full)
+}
+
+fn config_dir(app: &AppHandle) -> PathBuf {
+    match selftest_dir() {
+        Some(d) => d.join(".settings"),
+        None => app
+            .path()
+            .app_config_dir()
+            .unwrap_or_else(|_| std::env::temp_dir()),
+    }
+}
+
+fn saved_dock_setting(app: &AppHandle) -> bool {
+    let mut saved = std::fs::read_to_string(config_dir(app).join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    normalize_presence(&mut saved);
+    saved
+        .get("show_in_dock")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
 
 fn set_tray_paused(_app: &AppHandle, paused: bool) {
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
@@ -2547,6 +2702,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         true,
         None::<&str>,
     )?;
+    let at_login = CheckMenuItem::with_id(
+        app,
+        "tray-login",
+        "Open at Login",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    *TRAY_LOGIN_ITEM.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some(capture::SendBox(at_login.clone()));
     let quit = MenuItem::with_id(app, "tray-quit", "Quit Cuecast", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -2558,6 +2723,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             &show,
             &folder,
             &PredefinedMenuItem::separator(app)?,
+            &at_login,
             &quit,
         ],
     )?;
@@ -2567,6 +2733,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .tooltip("Cuecast")
         .menu(&menu)
         .show_menu_on_left_click(true)
+        .on_tray_icon_event(|tray, event| {
+            if let tauri::tray::TrayIconEvent::Enter { .. } = event {
+                sync_login_state(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-record" => toggle_recording_from_anywhere(app),
             "tray-pause" => {
@@ -2580,6 +2751,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             }
             "tray-show" => show_main(app),
             "tray-folder" => open_output_dir(app.clone()),
+            "tray-login" => tray_login_clicked(app),
             "tray-quit" => graceful_quit(app),
             _ => {}
         })
@@ -2748,7 +2920,8 @@ fn main() {
             }
         }));
     }
-    let app = builder
+    let mut app = builder
+        .activate_ignoring_other_apps(false)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -2784,6 +2957,7 @@ fn main() {
                 .build(),
         )
         .setup(move |app| {
+            let at_login = login::launched_at_login();
             let handle = app.handle().clone();
             let _ = APP_HANDLE.set(handle.clone());
             std::panic::set_hook(Box::new(|info| {
@@ -2820,16 +2994,16 @@ fn main() {
                     let _ = rx.recv_timeout(Duration::from_secs(5));
                 });
             }
-            let config_dir = match selftest_dir() {
-                Some(d) => d.join(".settings"),
-                None => app.path().app_config_dir().unwrap_or_else(|_| std::env::temp_dir()),
-            };
+            let config_dir = config_dir(&handle);
             let _ = std::fs::create_dir_all(&config_dir);
             let settings_path = config_dir.join("settings.json");
             let mut settings = default_settings();
             if let Ok(text) = std::fs::read_to_string(&settings_path) {
                 match serde_json::from_str::<Value>(&text) {
-                    Ok(saved) if saved.is_object() => merge_json(&mut settings, &saved),
+                    Ok(saved) if saved.is_object() => {
+                        merge_json(&mut settings, &saved);
+                        normalize_presence(&mut settings);
+                    }
                     _ => {
                         // Keep the damaged file (it may hold the teacher's script) instead of overwriting it.
                         let backup = settings_path.with_file_name(format!(
@@ -2891,6 +3065,16 @@ fn main() {
 
             if let Ok(tray) = build_tray(&handle) {
                 *app.state::<AppState>().tray.lock().unwrap_or_else(|p| p.into_inner()) = Some(tray);
+            }
+            sync_login_state(&handle);
+            apply_presence(&handle);
+            if at_login {
+                log::info!("opened at login; staying hidden");
+            } else {
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
+                }
+                show_main(&handle);
             }
             #[cfg(debug_assertions)]
             if let Ok(mode) = std::env::var("CUECAST_SELFTEST") {
@@ -3003,14 +3187,25 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    // Keep running in the menu bar.
-                    api.prevent_close();
-                    let _ = window.hide();
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        // Keep running in the menu bar.
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    WindowEvent::Focused(true) => {
+                        sync_login_state(window.app_handle());
+                    }
+                    _ => {}
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_open_at_login,
+            set_open_at_login,
+            open_login_items,
+            set_presence,
+            main_window_shown,
             courses::courses_state,
             courses::course_import_client,
             courses::course_sign_in,
@@ -3089,6 +3284,10 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Cuecast");
+
+    let dock = saved_dock_setting(app.handle());
+    DOCK_SHOWN.store(dock, Ordering::SeqCst);
+    app.set_activation_policy(activation_policy(dock));
 
     app.run(|app, event| match event {
         RunEvent::Reopen { .. } => show_main(app),
