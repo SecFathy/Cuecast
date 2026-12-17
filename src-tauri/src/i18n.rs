@@ -90,6 +90,13 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Another profile is being applied. Try again in a moment." => {
             "يجري تطبيق ملف شخصي آخر. حاول مرة أخرى بعد قليل."
         }
+        "Check for Updates…" => "البحث عن تحديثات…",
+        "About Cuecast" => "حول Cuecast",
+        "Settings…" => "الإعدادات…",
+        "Services" => "الخدمات",
+        "Hide Cuecast" => "إخفاء Cuecast",
+        "Hide Others" => "إخفاء الآخرين",
+        "Show All" => "إظهار الكل",
         _ => return None,
     })
 }
@@ -123,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn every_tray_string_has_arabic() {
+    fn every_menu_string_has_arabic() {
         for s in [
             "Start Recording",
             "Stop Recording",
@@ -143,6 +150,13 @@ mod tests {
             "Finish the recording before changing profiles.",
             "That profile no longer exists.",
             "Another profile is being applied. Try again in a moment.",
+            "Check for Updates…",
+            "About Cuecast",
+            "Settings…",
+            "Services",
+            "Hide Cuecast",
+            "Hide Others",
+            "Show All",
         ] {
             assert!(arabic(s).is_some(), "{s}");
         }
