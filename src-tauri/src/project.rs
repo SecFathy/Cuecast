@@ -72,12 +72,16 @@ pub fn create(dir: &Path, format: &str) -> Result<PathBuf, String> {
 /// The project a file belongs to (its `.cuecast` folder), if any.
 pub fn dir_of(path: &Path) -> Option<PathBuf> {
     path.ancestors()
-        .find(|p| p.extension().and_then(|e| e.to_str()) == Some(EXT) && p.is_dir())
+        .find(|p| is_project_dir(p))
         .map(Path::to_path_buf)
 }
 
 pub fn is_project_dir(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()) == Some(EXT) && p.is_dir()
+    // The disk ignores letter case, so ".Cuecast" is a project too.
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXT))
+        && p.is_dir()
 }
 
 pub fn load(dir: &Path) -> Option<Project> {

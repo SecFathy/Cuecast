@@ -1,0 +1,63 @@
+# Changelog
+
+Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no version has been released yet, so entries are grouped by date.
+
+## Unreleased
+
+### Added
+- **Control Cuecast from Claude, Codex or OpenCode**: a built-in MCP server lets AI apps record, pause, stop, write the teleprompter script, change settings and shortcuts, export, manage courses and upload to YouTube. It's off until you turn it on in Settings → AI apps, which has a copy button for each app.
+- **Publish to YouTube** from the export window: choose the channel, title, description, who can watch and whether it's made for kids. Uploads start as Private unless you change it.
+- Several YouTube channels, each with its own sign-in.
+- A "YouTube uploads" list in the Library with progress, Cancel, Retry, Watch and Edit in Studio. Interrupted uploads continue where they stopped.
+- This changelog.
+
+### Changed
+- Google Drive and YouTube share the same sign-in and upload code, and one Google setup guide.
+- Google sign-in also asks for "openid", which only tells Cuecast which Google account each sign-in belongs to.
+
+### Fixed
+- Discarding or restarting during the countdown no longer throws away the next recording; it cancels the countdown.
+- Choosing Quit while a recording was still starting could leave it unsaved.
+- Two exports to the same file name no longer break each other.
+- Settings saved at the same moment can no longer corrupt the settings file.
+- When the disk is too full to join a long recording's parts, the extra parts are saved next to the project, where the Library shows them.
+- Deleting a recording can no longer move a folder above the recordings folder to the Trash.
+- YouTube descriptions are checked in bytes, as YouTube counts them, so long Arabic descriptions are caught before uploading.
+- Uploads that keep failing now stop after about two minutes instead of retrying forever.
+- Upload lists are written to disk safely, so a power cut can't empty them.
+- Cancelling the countdown no longer shows a garbled error.
+- Opening another export while one runs no longer loses track of the first.
+- "Original" exports to another disk can be cancelled and show progress, and the free-space check counts the full size.
+- Cuecast no longer freezes for a few seconds when the Mac sleeps during a recording.
+- A recording that ends while it switches to a new chunk no longer leaves screen capture running.
+- Changing a course's Drive folder stops its running uploads, so Retry sends them to the new folder.
+- If the last piece of an upload went out but Google's answer was lost, Cuecast says so instead of uploading a second copy.
+- Removing a Google sign-in withdraws its permission whenever no other sign-in uses the same Google account, and sign-ins Cuecast can't use are given back.
+- Drive's daily limit and organization policies get their own messages.
+- An expired YouTube sign-in is found before the export starts, not after.
+- A deleted YouTube channel is reported as such, not as an expired sign-in.
+- Uploads only go to Google's own upload addresses.
+
+## 2026-12-15
+
+### Added
+- **Course mode**: record tutorials into courses, with optional Google Drive upload to a folder you choose.
+- **Custom keyboard shortcuts**: change or turn off any of them in Settings.
+- **Projects**: every recording keeps its video and separate microphone and system audio tracks, and can be exported again at Original, High, Medium or Low quality, in H.264 or HEVC, with new volumes.
+- Live microphone level, and a warning when the microphone is silent.
+- Export benchmark script, with results in the README.
+- MIT license, automatic checks on GitHub, and a new README with cover and screenshots.
+
+### Changed
+- Light theme and new app icon.
+
+### Fixed
+- Missing microphone sound when system audio was on, including with the built-in MacBook microphone.
+- Separate audio tracks were 10–35 ms out of step with the video.
+- A freeze while registering shortcuts and updating the menu bar.
+- Several problems in crash recovery and audio mixing.
+
+## 2026-12-14
+
+### Added
+- First version: display, window and area recording, camera bubble, hidden teleprompter, microphone and system audio with separate volumes, pause and resume, quality presets, crash-safe recording in 5-minute chunks, and update checks for builds that have an update address.

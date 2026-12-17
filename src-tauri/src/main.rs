@@ -4,12 +4,15 @@
 mod capture;
 mod courses;
 mod desktop;
+mod google;
+mod mcp;
 mod media;
 mod native;
 mod ownmic;
 mod project;
 mod shortcuts;
 mod sideaudio;
+mod youtube;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -77,6 +80,7 @@ fn default_settings() -> Value {
         "system_volume": 100,
         "mic_volume": 100,
         "mic_id": "default",
+        "claude_control": false,
         "camera_enabled": false,
         "camera_id": "",
         "camera_shape": "circle",
@@ -115,6 +119,14 @@ fn merge_json(base: &mut Value, patch: &Value) {
         }
         (b, p) => *b = p.clone(),
     }
+}
+
+fn setting_all(app: &AppHandle) -> Value {
+    app.state::<AppState>()
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
 }
 
 fn setting(app: &AppHandle, key: &str) -> Value {
@@ -211,16 +223,20 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Value {
 #[tauri::command]
 fn set_settings(app: AppHandle, state: tauri::State<'_, AppState>, patch: Value) -> Value {
     let full = {
+        // Held while writing, so two saves can never mix their files or roll each other back.
         let mut s = state.settings.lock().unwrap_or_else(|p| p.into_inner());
         merge_json(&mut s, &patch);
+        if let Ok(text) = serde_json::to_string_pretty(&*s) {
+            // Write-then-rename so a crash mid-write can never corrupt the settings.
+            let tmp = state.settings_path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &state.settings_path);
+            }
+        }
         s.clone()
     };
-    if let Ok(text) = serde_json::to_string_pretty(&full) {
-        // Write-then-rename so a crash mid-write can never corrupt the settings.
-        let tmp = state.settings_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, &state.settings_path);
-        }
+    if let Some(on) = patch.get(mcp::SETTING).and_then(Value::as_bool) {
+        mcp::apply(&app, on);
     }
     let _ = app.emit(
         "settings-changed",
@@ -776,6 +792,9 @@ const CANCELLED: &str = "\u{0}cancelled";
 
 fn start_flow(app: AppHandle, args: StartArgs) -> Result<String, String> {
     let st = app.state::<AppState>();
+    if QUITTING.load(Ordering::SeqCst) {
+        return Err("Cuecast is quitting.".into());
+    }
     if FINALIZING.load(Ordering::SeqCst) {
         return Err(
             "Cuecast is still saving the previous recording. Try again in a moment.".into(),
@@ -1047,35 +1066,60 @@ async fn stop_recording(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Stops and throws away the recording (and starts again for `restart`). The
+/// flags are only set for a recording that is running and not already being
+/// saved: set otherwise, they would throw away the next recording instead.
+fn discard_flow(app: &AppHandle, restart: bool) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    if !capture::is_recording() {
+        if st.busy.load(Ordering::SeqCst) {
+            // During the countdown: just cancel it.
+            CANCEL_COUNTDOWN.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        return Err("Not recording".into());
+    }
+    if capture::is_stopping() {
+        return Err("The recording is already being saved.".into());
+    }
+    st.discard.store(true, Ordering::SeqCst);
+    st.restart.store(restart, Ordering::SeqCst);
+    let r = stop_flow(app);
+    if r.is_err() {
+        st.discard.store(false, Ordering::SeqCst);
+        st.restart.store(false, Ordering::SeqCst);
+    }
+    r
+}
+
 #[tauri::command]
 async fn discard_recording(app: AppHandle) -> Result<(), String> {
-    app.state::<AppState>()
-        .discard
-        .store(true, Ordering::SeqCst);
-    tauri::async_runtime::spawn_blocking(move || stop_flow(&app))
+    tauri::async_runtime::spawn_blocking(move || discard_flow(&app, false))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn restart_recording(app: AppHandle) -> Result<(), String> {
-    let st = app.state::<AppState>();
-    st.discard.store(true, Ordering::SeqCst);
-    st.restart.store(true, Ordering::SeqCst);
-    tauri::async_runtime::spawn_blocking(move || stop_flow(&app))
+    tauri::async_runtime::spawn_blocking(move || discard_flow(&app, true))
         .await
         .map_err(|e| e.to_string())?
 }
 
 fn pause_flow(app: &AppHandle) -> Result<(), String> {
     capture::pause()?;
+    after_pause(app);
+    Ok(())
+}
+
+/// Tells the windows and the menu bar that the recording is paused.
+fn after_pause(app: &AppHandle) {
     let _ = app.emit("prompter-control", "pause");
     set_tray_paused(app, true);
     let _ = app.emit(
         "recording-state",
         json!({ "state": "paused", "seconds": capture::recorded_seconds() }),
     );
-    Ok(())
 }
 
 fn resume_flow(app: &AppHandle) -> Result<(), String> {
@@ -1085,7 +1129,7 @@ fn resume_flow(app: &AppHandle) -> Result<(), String> {
         .state::<AppState>()
         .last_start
         .lock()
-        .unwrap()
+        .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .map(|a| a.prompter_auto)
         .unwrap_or(false);
@@ -1202,275 +1246,288 @@ fn finalize_session(
     FINALIZING.store(true, Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
-        let st = app.state::<AppState>();
-        let mut error = capture::take_error();
-        close_window(&app, "hud");
-        close_window(&app, "frame");
-        set_tray_recording(&app, false);
-        desktop::restore_icons();
-        let _ = app.emit("prompter-control", "pause");
+        // A panic must never leave "saving" stuck on: that would block new
+        // recordings and quitting.
+        let app2 = app.clone();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let st = app.state::<AppState>();
+            let mut error = capture::take_error();
+            close_window(&app, "hud");
+            close_window(&app, "frame");
+            set_tray_recording(&app, false);
+            desktop::restore_icons();
+            let _ = app.emit("prompter-control", "pause");
 
-        let discard = st.discard.swap(false, Ordering::SeqCst);
-        let restart = st.restart.swap(false, Ordering::SeqCst);
-        let mut exists = false;
-        // Separately recorded system audio / microphone (custom volumes).
-        sideaudio::end_all();
-        let sides = sideaudio::take();
-        let (sys_gain, mic_gain) = sideaudio::gains();
-        let custom = (sys_gain - 1.0).abs() > 0.005 || (mic_gain - 1.0).abs() > 0.005;
-        let project_dir = project::dir_of(&path);
-        // Where each segment's separately recorded audio sits on its timeline.
-        let mut placed: Vec<Option<Vec<media::Placed>>> = vec![None; segments.len()];
-        let mut mic_missing = false;
-        if !discard {
-            let _ = app.emit("recording-state", json!({ "state": "processing" }));
-            for (i, seg) in segments.iter().enumerate() {
-                let Some(Some(side)) = sides.get(i) else {
-                    continue;
-                };
-                if media::playable_seconds(seg) <= 0.0 {
-                    continue;
-                }
-                #[cfg(debug_assertions)]
-                if let Ok(dir) = std::env::var("CUECAST_SELFTEST_KEEP_ORIGINAL") {
-                    let _ = std::fs::copy(
-                        seg,
-                        std::path::Path::new(&dir).join(format!("orig{}.mp4", i + 1)),
-                    );
-                    for f in side.files() {
-                        let _ = std::fs::copy(
-                            &f,
-                            std::path::Path::new(&dir).join(format!(
-                                "side{}-{}",
-                                i + 1,
-                                f.file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("x")
-                                    .rsplit('.')
-                                    .nth(1)
-                                    .unwrap_or("x")
-                            )),
-                        );
-                    }
-                }
-                let mut pl = match media::align_side(seg, side) {
-                    Ok(pl) => pl,
-                    Err(e) => {
-                        log::warn!("separate audio of part {}: {e}", i + 1);
+            let discard = st.discard.swap(false, Ordering::SeqCst);
+            let restart = st.restart.swap(false, Ordering::SeqCst);
+            let mut exists = false;
+            // Separately recorded system audio / microphone (custom volumes).
+            sideaudio::end_all();
+            let sides = sideaudio::take();
+            let (sys_gain, mic_gain) = sideaudio::gains();
+            let custom = (sys_gain - 1.0).abs() > 0.005 || (mic_gain - 1.0).abs() > 0.005;
+            let project_dir = project::dir_of(&path);
+            // Where each segment's separately recorded audio sits on its timeline.
+            let mut placed: Vec<Option<Vec<media::Placed>>> = vec![None; segments.len()];
+            let mut mic_missing = false;
+            if !discard {
+                let _ = app.emit("recording-state", json!({ "state": "processing" }));
+                for (i, seg) in segments.iter().enumerate() {
+                    let Some(Some(side)) = sides.get(i) else {
+                        continue;
+                    };
+                    if media::playable_seconds(seg) <= 0.0 {
                         continue;
                     }
-                };
-                // Without microphone audio in the movie (it came from Cuecast's own
-                // recorder), it must be mixed in, whatever the volumes.
-                if custom || side.mic_own {
-                    match mix_side(seg, side, &mut pl, sys_gain, mic_gain) {
-                        Ok(()) => log::info!(
-                            "mixed audio of part {} (system {:.0}%, mic {:.0}%{})",
-                            i + 1,
-                            sys_gain * 100.0,
-                            mic_gain * 100.0,
-                            if side.mic_own { ", own mic" } else { "" }
-                        ),
-                        Err(e) => {
-                            log::error!("audio mix: {e}");
-                            mic_missing |= side.mic_own;
-                            let msg = if side.mic_own {
-                                "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it."
-                            } else {
-                                "The volume settings couldn’t be applied, so the recording uses the original audio levels."
-                            };
-                            let _ = capture::lock(&WARNING).get_or_insert(msg.into());
+                    #[cfg(debug_assertions)]
+                    if let Ok(dir) = std::env::var("CUECAST_SELFTEST_KEEP_ORIGINAL") {
+                        let _ = std::fs::copy(
+                            seg,
+                            std::path::Path::new(&dir).join(format!("orig{}.mp4", i + 1)),
+                        );
+                        for f in side.files() {
+                            let _ = std::fs::copy(
+                                &f,
+                                std::path::Path::new(&dir).join(format!(
+                                    "side{}-{}",
+                                    i + 1,
+                                    f.file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("x")
+                                        .rsplit('.')
+                                        .nth(1)
+                                        .unwrap_or("x")
+                                )),
+                            );
                         }
                     }
+                    let mut pl = match media::align_side(seg, side) {
+                        Ok(pl) => pl,
+                        Err(e) => {
+                            log::warn!("separate audio of part {}: {e}", i + 1);
+                            continue;
+                        }
+                    };
+                    // Without microphone audio in the movie (it came from Cuecast's own
+                    // recorder), it must be mixed in, whatever the volumes.
+                    if custom || side.mic_own {
+                        match mix_side(seg, side, &mut pl, sys_gain, mic_gain) {
+                            Ok(()) => log::info!(
+                                "mixed audio of part {} (system {:.0}%, mic {:.0}%{})",
+                                i + 1,
+                                sys_gain * 100.0,
+                                mic_gain * 100.0,
+                                if side.mic_own { ", own mic" } else { "" }
+                            ),
+                            Err(e) => {
+                                log::error!("audio mix: {e}");
+                                mic_missing |= side.mic_own;
+                                let msg = if side.mic_own {
+                                    "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it."
+                                } else {
+                                    "The volume settings couldn’t be applied, so the recording uses the original audio levels."
+                                };
+                                let _ = capture::lock(&WARNING).get_or_insert(msg.into());
+                            }
+                        }
+                    }
+                    placed[i] = Some(pl);
                 }
-                placed[i] = Some(pl);
             }
-        }
-        if discard {
-            for seg in &segments {
-                let _ = std::fs::remove_file(seg);
-            }
-            if let Some(dir) = &project_dir {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-        } else {
-            let total: u64 = segments
-                .iter()
-                .filter_map(|s| std::fs::metadata(s).ok())
-                .map(|m| m.len())
-                .sum();
-            let room = path
-                .parent()
-                .and_then(free_bytes)
-                .map(|f| f > total + total / 10)
-                .unwrap_or(true);
-            let result = if segments.len() > 1 && !room {
-                // Not enough space to join: keep the parts as separate, playable files.
-                media::keep_parts(&segments, &path);
-                Err("There wasn’t enough free disk space to join the paused parts, so each part was saved as a separate file.".to_string())
+            if discard {
+                for seg in &segments {
+                    let _ = std::fs::remove_file(seg);
+                }
+                if let Some(dir) = &project_dir {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
             } else {
-                let secs: Vec<String> = segments
+                let total: u64 = segments
                     .iter()
-                    .map(|p| format!("{:.2}s", media::playable_seconds(p)))
-                    .collect();
-                log::info!(
-                    "finalizing {} segment(s): {}",
-                    segments.len(),
-                    secs.join(", ")
-                );
-                media::finalize_segments_cut(&segments, &cuts, &path)
-            };
-            let _ = std::fs::remove_file(capture::cuts_path(&path));
-            exists = media::playable_seconds(&path) > 0.0;
-            match &result {
-                Err(e) => {
-                    log::error!("finalize: {e}");
-                    error.get_or_insert(e.clone());
-                }
-                Ok(spans) if exists => {
-                    // Keep the microphone and system audio separately in the project,
-                    // lined up with the joined video, for exporting with other volumes.
-                    let mut files: [Option<String>; 2] = [None, None];
-                    let mut complete = true;
-                    if let Some(dir) = &project_dir {
-                        for (k, kind) in [sideaudio::Source::Mic, sideaudio::Source::System]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let parts: Vec<(Option<(PathBuf, f64)>, f64)> = spans
-                                .iter()
-                                .map(|(i, d)| {
-                                    let p = placed
-                                        .get(*i)
-                                        .and_then(|v| v.as_ref())
-                                        .and_then(|v| v.iter().find(|p| p.kind == kind));
-                                    (p.map(|p| (p.path.clone(), p.offset)), *d)
-                                })
-                                .collect();
-                            let (want_sys, want_mic) = sideaudio::requested();
-                            let recorded = if kind == sideaudio::Source::Mic {
-                                want_mic
-                            } else {
-                                want_sys
-                            };
-                            if !recorded {
-                                continue;
-                            }
-                            if parts.iter().any(|p| p.0.is_none()) {
-                                complete = false; // a part's separate audio is missing
-                            }
-                            if parts.iter().all(|p| p.0.is_none()) {
-                                continue;
-                            }
-                            let name = if kind == sideaudio::Source::Mic {
-                                project::MIC_FILE
-                            } else {
-                                project::SYSTEM_FILE
-                            };
-                            match media::join_stem(&parts, &dir.join(name)) {
-                                Ok(()) => files[k] = Some(name.to_string()),
-                                Err(e) => {
-                                    complete = false;
-                                    log::warn!("separate {kind:?} audio not kept: {e}");
+                    .filter_map(|s| std::fs::metadata(s).ok())
+                    .map(|m| m.len())
+                    .sum();
+                let room = path
+                    .parent()
+                    .and_then(free_bytes)
+                    .map(|f| f > total + total / 10)
+                    .unwrap_or(true);
+                let result = if segments.len() > 1 && !room {
+                    // Not enough space to join: keep the parts as separate, playable files.
+                    media::keep_parts(&segments, &path);
+                    Err("There wasn’t enough free disk space to join the paused parts, so each part was saved as a separate file.".to_string())
+                } else {
+                    let secs: Vec<String> = segments
+                        .iter()
+                        .map(|p| format!("{:.2}s", media::playable_seconds(p)))
+                        .collect();
+                    log::info!(
+                        "finalizing {} segment(s): {}",
+                        segments.len(),
+                        secs.join(", ")
+                    );
+                    media::finalize_segments_cut(&segments, &cuts, &path)
+                };
+                let _ = std::fs::remove_file(capture::cuts_path(&path));
+                exists = media::playable_seconds(&path) > 0.0;
+                match &result {
+                    Err(e) => {
+                        log::error!("finalize: {e}");
+                        error.get_or_insert(e.clone());
+                    }
+                    Ok(spans) if exists => {
+                        // Keep the microphone and system audio separately in the project,
+                        // lined up with the joined video, for exporting with other volumes.
+                        let mut files: [Option<String>; 2] = [None, None];
+                        let mut complete = true;
+                        if let Some(dir) = &project_dir {
+                            for (k, kind) in [sideaudio::Source::Mic, sideaudio::Source::System]
+                                .into_iter()
+                                .enumerate()
+                            {
+                                let parts: Vec<(Option<(PathBuf, f64)>, f64)> = spans
+                                    .iter()
+                                    .map(|(i, d)| {
+                                        let p = placed
+                                            .get(*i)
+                                            .and_then(|v| v.as_ref())
+                                            .and_then(|v| v.iter().find(|p| p.kind == kind));
+                                        (p.map(|p| (p.path.clone(), p.offset)), *d)
+                                    })
+                                    .collect();
+                                let (want_sys, want_mic) = sideaudio::requested();
+                                let recorded = if kind == sideaudio::Source::Mic {
+                                    want_mic
+                                } else {
+                                    want_sys
+                                };
+                                if !recorded {
+                                    continue;
+                                }
+                                if parts.iter().any(|p| p.0.is_none()) {
+                                    complete = false; // a part's separate audio is missing
+                                }
+                                if parts.iter().all(|p| p.0.is_none()) {
+                                    continue;
+                                }
+                                let name = if kind == sideaudio::Source::Mic {
+                                    project::MIC_FILE
+                                } else {
+                                    project::SYSTEM_FILE
+                                };
+                                match media::join_stem(&parts, &dir.join(name)) {
+                                    Ok(()) => files[k] = Some(name.to_string()),
+                                    Err(e) => {
+                                        complete = false;
+                                        log::warn!("separate {kind:?} audio not kept: {e}");
+                                    }
                                 }
                             }
                         }
+                        let meta = media::video_meta(&path);
+                        let [mic_file, sys_file] = files;
+                        project::update(&path, |p| {
+                            p.state = "ready".into();
+                            p.microphone = mic_file;
+                            p.system_audio = sys_file;
+                            p.mic_volume = mic_gain;
+                            p.system_volume = sys_gain;
+                            p.volumes_adjustable =
+                                complete && (p.microphone.is_some() || p.system_audio.is_some());
+                            p.mic_missing_in_video = mic_missing && p.microphone.is_some();
+                            p.duration = meta.duration;
+                            p.width = meta.width;
+                            p.height = meta.height;
+                        });
                     }
-                    let meta = media::video_meta(&path);
-                    let [mic_file, sys_file] = files;
+                    Ok(_) => {}
+                }
+                // However it ended, a project with a video belongs in the Library.
+                if path.exists() {
                     project::update(&path, |p| {
-                        p.state = "ready".into();
-                        p.microphone = mic_file;
-                        p.system_audio = sys_file;
-                        p.mic_volume = mic_gain;
-                        p.system_volume = sys_gain;
-                        p.volumes_adjustable =
-                            complete && (p.microphone.is_some() || p.system_audio.is_some());
-                        p.mic_missing_in_video = mic_missing && p.microphone.is_some();
-                        p.duration = meta.duration;
-                        p.width = meta.width;
-                        p.height = meta.height;
+                        if p.state == "recording" {
+                            p.state = "ready".into();
+                        }
                     });
                 }
-                Ok(_) => {}
-            }
-            // However it ended, a project with a video belongs in the Library.
-            if path.exists() {
-                project::update(&path, |p| {
-                    if p.state == "recording" {
-                        p.state = "ready".into();
-                    }
-                });
-            }
-            if !exists && path.exists() {
-                error.get_or_insert(
-                    "The recording file couldn’t be completed and may not play.".into(),
-                );
-            }
-        }
-        for side in sides.iter().flatten() {
-            for f in side.files() {
-                let _ = std::fs::remove_file(f);
-            }
-        }
-        for seg in &segments {
-            let _ = std::fs::remove_file(sideaudio::note_path(seg));
-        }
-        if path.exists() {
-            if exists {
-                match media::merge_audio_tracks(&path) {
-                    Ok(true) => log::info!("mixed system audio + microphone into one track"),
-                    Ok(false) => {}
-                    Err(e) => log::error!("audio mix: {e}"),
+                if !exists && path.exists() {
+                    error.get_or_insert(
+                        "The recording file couldn’t be completed and may not play.".into(),
+                    );
                 }
             }
-            media::make_visible(&path);
-        }
-        // A project that ended up with no video at all is removed.
-        if let Some(dir) = &project_dir {
-            if !discard && !dir_has_video(dir) {
-                let _ = std::fs::remove_dir_all(dir);
+            for side in sides.iter().flatten() {
+                for f in side.files() {
+                    let _ = std::fs::remove_file(f);
+                }
             }
-        }
-        let warning = capture::lock(&WARNING).take();
+            for seg in &segments {
+                let _ = std::fs::remove_file(sideaudio::note_path(seg));
+            }
+            if path.exists() {
+                if exists {
+                    match media::merge_audio_tracks(&path) {
+                        Ok(true) => log::info!("mixed system audio + microphone into one track"),
+                        Ok(false) => {}
+                        Err(e) => log::error!("audio mix: {e}"),
+                    }
+                }
+                media::make_visible(&path);
+            }
+            // A project that ended up with no video at all is removed.
+            if let Some(dir) = &project_dir {
+                if !discard && !dir_has_video(dir) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+            let warning = capture::lock(&WARNING).take();
 
-        if restart && !QUITTING.load(Ordering::SeqCst) {
+            if restart && !QUITTING.load(Ordering::SeqCst) {
+                FINALIZING.store(false, Ordering::SeqCst);
+                let args = st
+                    .last_start
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                if let Some(args) = args {
+                    let app2 = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = start_flow(app2, args);
+                    });
+                    return;
+                }
+            }
+
             FINALIZING.store(false, Ordering::SeqCst);
-            let args = st
-                .last_start
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            if let Some(args) = args {
-                let app2 = app.clone();
-                std::thread::spawn(move || {
-                    let _ = start_flow(app2, args);
-                });
-                return;
+            if !QUITTING.load(Ordering::SeqCst) {
+                show_main(&app);
             }
+            log::info!(
+                "recording finished: saved={} discarded={} error={:?}",
+                !discard && exists,
+                discard,
+                error
+            );
+            let _ = app.emit(
+                "recording-state",
+                json!({
+                    "state": "idle",
+                    "finished": !discard && exists,
+                    "discarded": discard,
+                    "path": path.to_string_lossy(),
+                    "error": error,
+                    "warning": warning,
+                }),
+            );
+        }));
+        if outcome.is_err() {
+            log::error!("saving the recording panicked");
+            FINALIZING.store(false, Ordering::SeqCst);
+            let _ = app2.emit(
+                "recording-state",
+                json!({ "state": "idle", "error": "Something went wrong while saving the recording. Its files are still in the recordings folder." }),
+            );
         }
-
-        FINALIZING.store(false, Ordering::SeqCst);
-        if !QUITTING.load(Ordering::SeqCst) {
-            show_main(&app);
-        }
-        log::info!(
-            "recording finished: saved={} discarded={} error={:?}",
-            !discard && exists,
-            discard,
-            error
-        );
-        let _ = app.emit(
-            "recording-state",
-            json!({
-                "state": "idle",
-                "finished": !discard && exists,
-                "discarded": discard,
-                "path": path.to_string_lossy(),
-                "error": error,
-                "warning": warning,
-            }),
-        );
     });
 }
 
@@ -1510,6 +1567,10 @@ fn graceful_quit(app: &AppHandle) {
             || FINALIZING.load(Ordering::SeqCst)
             || app.state::<AppState>().busy.load(Ordering::SeqCst)
         {
+            // A recording that was still starting when Quit was chosen is saved too.
+            if capture::is_recording() && !capture::is_stopping() {
+                let _ = stop_flow(&app);
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
         desktop::restore_icons();
@@ -1985,6 +2046,8 @@ struct ExportArgs {
 
 static EXPORT_ID: AtomicU64 = AtomicU64::new(1);
 static EXPORTS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+/// Where each running export saves to.
+static EXPORT_DESTS: Mutex<Vec<(u64, PathBuf)>> = Mutex::new(Vec::new());
 
 /// Exports a recording at the chosen quality and volumes to `dest`. Runs in the
 /// background; reports "export-progress" and "export-done" events. Returns its id.
@@ -2018,7 +2081,20 @@ fn start_export(
     if ext != "mp4" && ext != "mov" {
         return Err("Exports are saved as .mp4 or .mov files.".into());
     }
-    if project::dir_of(&dest).is_some() || dest == src {
+    // Compare real paths: a link or a different letter case must not reach the recording.
+    let real_dest = dest
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .zip(dest.file_name())
+        .map(|(p, n)| p.join(n))
+        .unwrap_or_else(|| dest.clone());
+    let same = |a: &Path, b: &Path| {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    };
+    if project::dir_of(&dest).is_some()
+        || project::dir_of(&real_dest).is_some()
+        || same(&real_dest, &src)
+    {
         return Err("Choose a place outside the project to save the video.".into());
     }
     let parent = dest
@@ -2074,13 +2150,27 @@ fn start_export(
         }
     }
     let size = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+    // Re-encoding usually halves the size; a copy needs the full size, unless it's a
+    // clone on the same disk, which takes no space.
+    let need = match (&encoding, &stems) {
+        (None, None) if same_disk(&src, &parent) => 0,
+        (None, _) => size,
+        _ => size / 2,
+    } + MIN_FREE_BYTES / 2;
     if let Some(free) = free_bytes(&parent) {
-        if free < size / 2 + MIN_FREE_BYTES / 2 {
+        if free < need {
             return Err("There isn’t enough free disk space there to export this video.".into());
         }
     }
 
     let id = EXPORT_ID.fetch_add(1, Ordering::SeqCst);
+    {
+        let mut dests = capture::lock(&EXPORT_DESTS);
+        if dests.iter().any(|(_, d)| d == &dest) {
+            return Err("Another export is already saving to this file. Wait for it to finish, or choose another name.".into());
+        }
+        dests.push((id, dest.clone()));
+    }
     capture::lock(&EXPORTS).push((id, cancel.clone()));
     log::info!(
         "export {id}: {} ({}{})",
@@ -2093,7 +2183,7 @@ fn start_export(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let tmp = parent.join(format!(".{name}.exporting.{ext}"));
+        let tmp = parent.join(format!(".{name}.exporting-{id}.{ext}"));
         let last = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
         let app2 = app.clone();
         let (on_progress, on_done) = hook.map(|h| (h.progress, h.done)).unzip();
@@ -2110,10 +2200,8 @@ fn start_export(
         };
         let result = match (&encoding, &stems) {
             // Nothing to change: a plain copy is exact and fast.
-            (None, None) => std::fs::copy(&src, &tmp)
-                .map(|_| ())
-                .and_then(|_| std::fs::rename(&tmp, &dest))
-                .map_err(|e| e.to_string()),
+            (None, None) => copy_file(&src, &tmp, &cancel, &progress)
+                .and_then(|_| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())),
             _ => media::convert(&media::Conversion {
                 video: &src,
                 encoding: encoding.as_ref().map(|e| e.0.clone()),
@@ -2127,7 +2215,7 @@ fn start_export(
             }),
         };
         // The temporary file, plus any helper copies AVFoundation left next to it.
-        let prefix = format!(".{name}.exporting.");
+        let prefix = format!(".{name}.exporting-{id}.");
         if let Ok(rd) = std::fs::read_dir(&parent) {
             for e in rd.flatten() {
                 if e.file_name().to_string_lossy().starts_with(&prefix) {
@@ -2136,6 +2224,7 @@ fn start_export(
             }
         }
         capture::lock(&EXPORTS).retain(|(i, _)| *i != id);
+        capture::lock(&EXPORT_DESTS).retain(|(i, _)| *i != id);
         let cancelled = matches!(&result, Err(e) if e == "cancelled");
         match &result {
             Ok(()) => log::info!(
@@ -2158,6 +2247,54 @@ fn start_export(
         );
     });
     Ok(id)
+}
+
+fn same_disk(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev(),
+        _ => false,
+    }
+}
+
+/// Copies a file for an "Original" export: an instant clone on the same disk,
+/// otherwise in pieces, so it reports progress and can be cancelled.
+fn copy_file(
+    src: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f64),
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::os::unix::ffi::OsStrExt;
+    let _ = std::fs::remove_file(dest);
+    if let (Ok(s), Ok(d)) = (
+        std::ffi::CString::new(src.as_os_str().as_bytes()),
+        std::ffi::CString::new(dest.as_os_str().as_bytes()),
+    ) {
+        if unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) } == 0 {
+            progress(1.0);
+            return Ok(());
+        }
+    }
+    let total = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0).max(1);
+    let mut r = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    let mut w = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; 8 << 20];
+    let mut done = 0u64;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        done += n as u64;
+        progress(done as f64 / total as f64);
+    }
+    w.sync_all().map_err(|e| e.to_string())
 }
 
 /// A project opened from Finder before the window was ready.
@@ -2261,8 +2398,12 @@ fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
 #[tauri::command]
 fn trash_file(app: AppHandle, path: String) -> Result<(), String> {
     let p = recording_path(&app, &path)?;
-    // A project is deleted as a whole (video, separate audio, project file).
-    let target = project::dir_of(&p).unwrap_or(p);
+    // A project is deleted as a whole (video, separate audio, project file), but
+    // only one inside the recordings folder, never a folder that holds it.
+    let dir = std::fs::canonicalize(output_dir(&app)).map_err(|e| e.to_string())?;
+    let target = project::dir_of(&p)
+        .filter(|d| d.starts_with(&dir) && *d != dir)
+        .unwrap_or(p);
     native::move_to_trash(&target.to_string_lossy())
 }
 
@@ -2592,6 +2733,11 @@ fn selftest(app: AppHandle, mode: String) {
 }
 
 fn main() {
+    // Started by Claude as its MCP server: talk MCP on stdin/stdout, no window.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        mcp::serve_stdio();
+        return;
+    }
     let mut builder = tauri::Builder::default();
     // A second launch just brings the running Cuecast forward (debug test runs
     // with their own folder may run next to an installed copy).
@@ -2661,7 +2807,14 @@ fn main() {
                     let h2 = h.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
-                        let _ = tx.send(pause_flow(&h2));
+                        // Answer as soon as the part is saved: the menu bar update
+                        // below needs the thread that is waiting here.
+                        let r = capture::pause();
+                        let paused = r.is_ok();
+                        let _ = tx.send(r);
+                        if paused {
+                            after_pause(&h2);
+                        }
                     });
                     // Hold the notification briefly so the pause finishes before the Mac sleeps.
                     let _ = rx.recv_timeout(Duration::from_secs(5));
@@ -2775,10 +2928,16 @@ fn main() {
             // Only start/stop is global all the time; pause and prompter keys are
             // claimed while recording (see shortcuts.rs).
             courses::init(&courses::settings_dir(&handle));
+            youtube::init(&courses::settings_dir(&handle));
+            mcp::init(&handle);
             if let Some(msg) = shortcuts::init(&handle, &json!({ "shortcuts": setting(&handle, "shortcuts") })) {
                 add_notice(msg);
             }
             refresh_shortcut_labels(&handle);
+            #[cfg(debug_assertions)]
+            if std::env::var("CUECAST_DEBUG_YOUTUBE").is_ok() {
+                youtube::debug_run(handle.clone());
+            }
             #[cfg(debug_assertions)]
             if std::env::var("CUECAST_DEBUG_COURSE").is_ok() {
                 courses::debug_run(handle.clone());
@@ -2867,6 +3026,17 @@ fn main() {
             courses::course_open,
             courses::course_open_setup,
             courses::course_disconnect,
+            mcp::mcp_started,
+            mcp::mcp_info,
+            mcp::mcp_ready,
+            youtube::youtube_state,
+            youtube::youtube_add_channel,
+            youtube::youtube_remove_channel,
+            youtube::youtube_publish,
+            youtube::youtube_retry,
+            youtube::youtube_cancel,
+            youtube::youtube_dismiss,
+            youtube::youtube_open,
             get_settings,
             set_settings,
             list_sources,

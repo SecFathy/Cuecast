@@ -1,0 +1,1462 @@
+//! Lets Claude, Codex, OpenCode or any other MCP client control Cuecast.
+//!
+//! The client starts `cuecast --mcp`, a small MCP server on stdin and stdout. It
+//! answers the protocol itself and forwards each tool call to the running app
+//! over a Unix socket in the app's settings folder. The app listens on that
+//! socket only while Settings → AI apps is on, accepts only the same macOS user,
+//! and runs each tool the same way its own buttons do: recordings still show
+//! the countdown and the recording bar.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Listener, Manager};
+
+use crate::{capture, AppState};
+
+/// The settings key that turns control by AI apps on.
+pub const SETTING: &str = "claude_control";
+
+/// Socket path. The app and `cuecast --mcp` work it out the same way.
+pub fn socket_path() -> PathBuf {
+    match crate::selftest_dir() {
+        Some(d) => d.join(".settings"),
+        None => dirs::config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("app.cuecast.recorder"),
+    }
+    .join("mcp.sock")
+}
+
+// ---------------------------------------------------------------------------
+// The MCP server that the AI app starts
+// ---------------------------------------------------------------------------
+
+const INSTRUCTIONS: &str = "Cuecast is a macOS screen recorder with a teleprompter. \
+Call get_status first. To record: list_sources, then start_recording (it shows the usual countdown), \
+then stop_recording, which returns the saved recording. Recordings live in the Library: list_recordings, \
+export_recording, add_tutorial for courses, youtube_publish for YouTube. Ask the user before recording, \
+discarding, moving recordings to the Trash, or publishing anything other than Private.";
+
+const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// `cuecast --mcp`: MCP over stdin/stdout, tool calls forwarded to the app.
+pub fn serve_stdio() {
+    let mut stdin = std::io::stdin().lock();
+    let mut out = std::io::stdout();
+    let mut link = Link::default();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match stdin.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // Text that isn't UTF-8 is a parse error, not the end of the session.
+        let line = String::from_utf8_lossy(&buf);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
+            Ok(Value::Array(_)) => Some(rpc_error(
+                Value::Null,
+                -32600,
+                "Batches aren't supported: send one message at a time.",
+            )),
+            Ok(msg) => answer(&mut link, &msg),
+        };
+        if let Some(r) = reply {
+            if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// The reply to one message, or None for notifications and responses.
+fn answer(link: &mut Link, msg: &Value) -> Option<Value> {
+    let id = msg.get("id").cloned()?;
+    // Without a method it's a response from the client; this server never sends requests.
+    msg.get("method")?;
+    let Some(method) = msg["method"].as_str() else {
+        return Some(rpc_error(id, -32600, "Invalid request"));
+    };
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let asked = params["protocolVersion"].as_str().unwrap_or("");
+            let version = PROTOCOLS
+                .iter()
+                .find(|v| **v == asked)
+                .unwrap_or(&PROTOCOLS[0]);
+            json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "cuecast", "title": "Cuecast", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": INSTRUCTIONS,
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or("");
+            if !tools().iter().any(|t| t["name"] == name) {
+                return Some(rpc_error(id, -32602, &format!("Unknown tool: {name}")));
+            }
+            link.call(name, params.get("arguments").unwrap_or(&json!({})))
+        }
+        _ => return Some(rpc_error(id, -32601, "Method not found")),
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn tool_error(text: impl Into<String>) -> Value {
+    json!({ "content": [{ "type": "text", "text": text.into() }], "isError": true })
+}
+
+/// The connection to the running app, opened on the first tool call.
+#[derive(Default)]
+struct Link {
+    conn: Option<(UnixStream, BufReader<UnixStream>)>,
+    launched: bool,
+}
+
+impl Link {
+    fn call(&mut self, name: &str, args: &Value) -> Value {
+        if self.conn.is_none() {
+            if let Err(e) = self.connect() {
+                return tool_error(e);
+            }
+        }
+        let request = json!({ "name": name, "arguments": args }).to_string();
+        if writeln!(self.conn.as_mut().unwrap().0, "{request}").is_err() {
+            // The app was restarted: reconnect once. Nothing was sent, so this is safe.
+            self.conn = None;
+            if let Err(e) = self.connect() {
+                return tool_error(e);
+            }
+            if writeln!(self.conn.as_mut().unwrap().0, "{request}").is_err() {
+                self.conn = None;
+                return tool_error("Lost the connection to Cuecast.");
+            }
+        }
+        let mut line = String::new();
+        match self.conn.as_mut().unwrap().1.read_line(&mut line) {
+            Ok(n) if n > 0 => serde_json::from_str(&line)
+                .unwrap_or_else(|_| tool_error("Cuecast sent an unreadable answer.")),
+            _ => {
+                self.conn = None;
+                tool_error("Lost the connection to Cuecast before it answered. Check Cuecast before trying again.")
+            }
+        }
+    }
+
+    fn connect(&mut self) -> Result<(), String> {
+        let path = socket_path();
+        let attempt = || UnixStream::connect(&path);
+        let stream = match attempt() {
+            Ok(s) => s,
+            Err(_) => {
+                if !enabled_in_settings() {
+                    return Err("Control by AI apps is off. In Cuecast, open Settings and turn on \"Let AI apps control Cuecast\", then try again.".into());
+                }
+                if self.launched || !launch_app() {
+                    return Err("Cuecast isn't running. Open Cuecast and try again.".into());
+                }
+                self.launched = true;
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    if let Ok(s) = attempt() {
+                        break s;
+                    }
+                    if Instant::now() > deadline {
+                        return Err("Cuecast didn't start in time. Open it and try again.".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        };
+        // Every tool answers within a minute; this only ends a hang.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+        let reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+        self.conn = Some((stream, reader));
+        Ok(())
+    }
+}
+
+fn enabled_in_settings() -> bool {
+    let file = socket_path().with_file_name("settings.json");
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|s| s[SETTING] == true)
+        .unwrap_or(false)
+}
+
+/// Opens the Cuecast.app this binary belongs to, in the background.
+fn launch_app() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(bundle) = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+    else {
+        return false;
+    };
+    std::process::Command::new("open")
+        .args(["-g", "-a"])
+        .arg(bundle)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+// ---------------------------------------------------------------------------
+// Tool list
+// ---------------------------------------------------------------------------
+
+fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    props: Value,
+    required: &[&str],
+    hints: Value,
+) -> Value {
+    let mut annotations = json!({ "title": title });
+    if let (Some(a), Some(h)) = (annotations.as_object_mut(), hints.as_object()) {
+        a.extend(h.clone());
+    }
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": props, "required": required, "additionalProperties": false },
+        "annotations": annotations,
+    })
+}
+
+fn read_only() -> Value {
+    json!({ "readOnlyHint": true, "openWorldHint": false })
+}
+fn action() -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false })
+}
+fn destructive() -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false })
+}
+fn online() -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true })
+}
+
+fn tools() -> Vec<Value> {
+    let path =
+        json!({ "type": "string", "description": "A recording's path, from list_recordings" });
+    let quality = json!({ "type": "string", "enum": ["original", "high", "medium", "low"], "description": "original: same as recorded; high: up to 1080p; medium: up to 720p; low: up to 540p. Default high." });
+    let hevc = json!({ "type": "boolean", "description": "HEVC instead of H.264: smaller files. Default false." });
+    let volume = |what: &str| json!({ "type": "number", "minimum": 0, "maximum": 200, "description": format!("{what} volume in percent. Default: as recorded.") });
+    vec![
+        tool("get_status", "Get status",
+            "What Cuecast is doing now (idle, countdown, recording, paused, processing), the recording setup, permissions and exports started from here.",
+            json!({}), &[], read_only()),
+        tool("list_sources", "List screens and windows",
+            "Displays and windows that can be recorded, with their ids.",
+            json!({}), &[], read_only()),
+        tool("preview_source", "Preview a screen or window",
+            "A small screenshot of a display or window, to check it's the right one. It shows what's on screen.",
+            json!({
+                "kind": { "type": "string", "enum": ["display", "window"] },
+                "id": { "type": "integer", "description": "From list_sources" },
+                "width": { "type": "integer", "minimum": 160, "maximum": 1600, "description": "Default 800" },
+            }), &["kind", "id"], read_only()),
+        tool("list_devices", "List microphones and cameras", "Microphones and cameras, with their ids.",
+            json!({}), &[], read_only()),
+        tool("request_permission", "Ask for a permission",
+            "Asks macOS for screen, microphone or camera access. macOS shows the question to the user.",
+            json!({ "kind": { "type": "string", "enum": ["screen", "microphone", "camera"] } }), &["kind"], action()),
+        tool("start_recording", "Start recording",
+            "Starts recording with the current setup, changed by any options given (they are saved). Shows the countdown and the recording bar, and returns once recording has started. Ask the user first.",
+            json!({
+                "mode": { "type": "string", "enum": ["display", "window", "area"] },
+                "display_id": { "type": "integer" },
+                "window_id": { "type": "integer" },
+                "area": { "type": "object", "description": "In points from the display's top-left corner", "properties": {
+                    "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } },
+                    "required": ["x", "y", "width", "height"] },
+                "microphone": { "type": "string", "description": "A microphone id, \"default\", or \"off\"" },
+                "system_audio": { "type": "boolean" },
+                "camera": { "type": "boolean", "description": "Show the camera bubble" },
+                "countdown": { "type": "integer", "enum": [0, 3, 5] },
+            }), &[], action()),
+        tool("stop_recording", "Stop recording",
+            "Stops and saves the recording, then returns its path once it's ready.",
+            json!({}), &[], action()),
+        tool("pause_recording", "Pause recording", "Pauses the recording. Paused time is left out of the video.",
+            json!({}), &[], action()),
+        tool("resume_recording", "Resume recording", "Continues a paused recording.", json!({}), &[], action()),
+        tool("restart_recording", "Restart recording",
+            "Throws away the current recording and starts again. Ask the user first.", json!({}), &[], destructive()),
+        tool("discard_recording", "Discard recording",
+            "Stops and throws away the current recording. Ask the user first.", json!({}), &[], destructive()),
+        tool("select_area", "Let the user select an area",
+            "Shows the area selector so the user can drag the part of the screen to record.",
+            json!({ "display_id": { "type": "integer" } }), &[], action()),
+        tool("teleprompter", "Control the teleprompter",
+            "Opens, closes, plays, pauses or restarts the teleprompter. It is never captured in the recording.",
+            json!({ "action": { "type": "string", "enum": ["open", "close", "play", "pause", "toggle", "restart"] } }), &["action"], action()),
+        tool("set_script", "Set the teleprompter script",
+            "Replaces the teleprompter script, or adds to its end. Surround words with ** to highlight them.",
+            json!({
+                "text": { "type": "string" },
+                "append": { "type": "boolean", "description": "Add to the end instead of replacing. Default false." },
+            }), &["text"], action()),
+        tool("get_settings", "Get settings", "All settings, including the teleprompter script.",
+            json!({}), &[], read_only()),
+        tool("update_settings", "Change settings",
+            "Changes settings. Give only what changes. Keys: format (mp4|mov), quality (maximum|high|balanced|small), resolution (native|2160|1440|1080|720), codec (h264|hevc), fps (30|60), show_cursor, show_clicks, countdown (0|3|5), hide_icons, system_audio, system_volume and mic_volume (0-200), mic_id, camera_enabled, camera_id, camera_shape (circle|rounded|wide), camera_size (140-420), camera_mirror, mode, display_id, window_id, area, prompter {font_size 18-72, speed 5-100, line_height 1.1-2.2, opacity 0.3-1, align left|center, mirror, auto_start, guide, width, height}.",
+            json!({ "settings": { "type": "object" } }), &["settings"], action()),
+        tool("get_shortcuts", "Get keyboard shortcuts", "The global keyboard shortcuts.", json!({}), &[], read_only()),
+        tool("set_shortcut", "Change a keyboard shortcut",
+            "Changes a global shortcut. keys like \"Cmd+Shift+Digit9\", \"\" to turn it off, or leave out to restore the default.",
+            json!({ "action": { "type": "string", "description": "From get_shortcuts" }, "keys": { "type": "string" } }), &["action"], action()),
+        tool("show_cuecast", "Show Cuecast", "Brings the Cuecast window forward, optionally on a page.",
+            json!({ "page": { "type": "string", "enum": ["record", "prompter", "library", "courses", "settings"] } }), &[], action()),
+        tool("list_recordings", "List recordings", "Recordings in the Library, newest first.",
+            json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50" } }), &[], read_only()),
+        tool("get_recording", "Get a recording's details",
+            "Title, length, size, export qualities and recorded volumes of one recording.",
+            json!({ "path": path }), &["path"], read_only()),
+        tool("open_recording", "Open a recording",
+            "Plays a recording or an export, or shows it in Finder.",
+            json!({ "path": { "type": "string", "description": "A recording from list_recordings, or a file from export_status" },
+                    "finder": { "type": "boolean", "description": "Show in Finder instead of playing" } }), &["path"], action()),
+        tool("trash_recording", "Move a recording to the Trash",
+            "Moves a recording to the Trash, where the user can still restore it. Ask the user first.",
+            json!({ "path": path }), &["path"], destructive()),
+        tool("export_recording", "Export a recording",
+            "Exports a recording to the Exports folder in the recordings folder. Runs in the background: check it with export_status.",
+            json!({ "path": path, "quality": quality, "hevc": hevc, "mic_volume": volume("Microphone"), "system_volume": volume("System audio"),
+                    "file_name": { "type": "string", "description": "Without extension. Default: the recording's title" } }), &["path"], action()),
+        tool("export_status", "Check exports", "Progress and results of exports started from here.",
+            json!({ "id": { "type": "integer" } }), &[], read_only()),
+        tool("cancel_export", "Cancel an export", "Stops an export.", json!({ "id": { "type": "integer" } }), &["id"], action()),
+        tool("list_courses", "List courses", "Courses, their tutorials and upload status.", json!({}), &[], read_only()),
+        tool("create_course", "Create a course",
+            "Creates a course saved on this Mac. To upload a course to Google Drive, the user chooses the folder in Cuecast.",
+            json!({ "name": { "type": "string" } }), &["name"], action()),
+        tool("add_tutorial", "Add a tutorial to a course",
+            "Exports a recording into a course under a name, and uploads it if the course uses Google Drive.",
+            json!({ "course": { "type": "string", "description": "Course id or name" }, "path": path,
+                    "name": { "type": "string", "description": "Tutorial name, e.g. \"01 - Introduction\"" },
+                    "quality": quality, "hevc": hevc }), &["course", "path", "name"], online()),
+        tool("manage_tutorial", "Retry, cancel or remove a tutorial",
+            "retry: try a failed upload again; cancel: stop an upload; remove: take it off the course's list (files on the Mac and in Drive stay).",
+            json!({ "course": { "type": "string", "description": "Course id or name" }, "tutorial": { "type": "string", "description": "Tutorial id or name" },
+                    "action": { "type": "string", "enum": ["retry", "cancel", "remove"] } }), &["course", "tutorial", "action"], action()),
+        tool("list_youtube", "List YouTube channels and uploads", "Signed-in channels and uploads with their status.",
+            json!({}), &[], read_only()),
+        tool("youtube_add_channel", "Add a YouTube channel",
+            "Opens Google sign-in in the browser so the user can choose a channel. Returns at once: list_youtube shows the result.",
+            json!({}), &[], online()),
+        tool("youtube_publish", "Upload to YouTube",
+            "Exports a recording and uploads it to a channel. Ask the user before using unlisted or public.",
+            json!({ "path": path, "channel": { "type": "string", "description": "Channel id or name, from list_youtube" },
+                    "title": { "type": "string", "maxLength": 100 }, "description": { "type": "string", "maxLength": 5000 },
+                    "privacy": { "type": "string", "enum": ["private", "unlisted", "public"] },
+                    "made_for_kids": { "type": "boolean", "description": "Required by YouTube; ask the user" },
+                    "quality": quality, "hevc": hevc, "mic_volume": volume("Microphone"), "system_volume": volume("System audio") }),
+            &["path", "channel", "title", "privacy", "made_for_kids"], online()),
+        tool("manage_youtube_upload", "Manage a YouTube upload",
+            "retry or cancel an upload, remove it from the list (the video stays on YouTube), or open it to watch or edit in YouTube Studio.",
+            json!({ "id": { "type": "string", "description": "Upload id, from list_youtube" },
+                    "action": { "type": "string", "enum": ["retry", "cancel", "remove", "watch", "edit"] } }), &["id", "action"], online()),
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// The app side
+// ---------------------------------------------------------------------------
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Bumped whenever listening starts or stops, so an old listener ends.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The last "idle" recording-state event, with a count of them.
+static LAST_IDLE: Mutex<(u64, Value)> = Mutex::new((0, Value::Null));
+static STARTS: Mutex<Vec<(u64, Sender<Option<String>>)>> = Mutex::new(Vec::new());
+/// The last YouTube sign-in started from here: "waiting", "added channel …" or "failed: …".
+static SIGN_IN: Mutex<String> = Mutex::new(String::new());
+static SCRIPT: Mutex<()> = Mutex::new(());
+/// Set once the main window can take requests to start recording.
+static UI_READY: AtomicBool = AtomicBool::new(false);
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct Job {
+    id: u64,
+    file: String,
+    progress: f64,
+    status: &'static str,
+    error: Option<String>,
+}
+static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+pub fn init(app: &AppHandle) {
+    app.listen_any("recording-state", |e| {
+        if let Ok(v) = serde_json::from_str::<Value>(e.payload()) {
+            if v["state"] == "idle" {
+                let mut last = lock(&LAST_IDLE);
+                *last = (last.0 + 1, v);
+            }
+        }
+    });
+    apply(app, crate::setting(app, SETTING) == true);
+}
+
+/// Starts or stops listening to match the setting.
+pub fn apply(app: &AppHandle, on: bool) {
+    if ENABLED.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let path = socket_path();
+    if !on {
+        // Wake the listener so it sees it should stop, then remove the socket.
+        let _ = UnixStream::connect(&path);
+        let _ = std::fs::remove_file(&path);
+        log::info!("AI app control turned off");
+        return;
+    }
+    if UnixStream::connect(&path).is_ok() {
+        log::warn!("another Cuecast is already listening for AI apps");
+        ENABLED.store(false, Ordering::SeqCst);
+        return;
+    }
+    let _ = std::fs::remove_file(&path);
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("AI app control: can't listen: {e}");
+            // So turning the switch off and on again tries once more.
+            ENABLED.store(false, Ordering::SeqCst);
+            return;
+        }
+    };
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    log::info!("AI app control turned on");
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if GENERATION.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            let Ok(stream) = stream else { continue };
+            if !same_user(&stream) {
+                log::warn!("AI app control: refused a connection from another user");
+                continue;
+            }
+            let app = app.clone();
+            std::thread::spawn(move || serve_client(app, stream));
+        }
+    });
+}
+
+fn same_user(stream: &UnixStream) -> bool {
+    let (mut uid, mut gid) = (0, 0);
+    unsafe {
+        libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::getuid()
+    }
+}
+
+fn serve_client(app: AppHandle, stream: UnixStream) {
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        let reply = match serde_json::from_str::<Value>(&line) {
+            _ if !ENABLED.load(Ordering::SeqCst) => {
+                tool_error("Control by AI apps was turned off in Cuecast's Settings.")
+            }
+            Ok(req) => {
+                let name = req["name"].as_str().unwrap_or("");
+                log::info!("AI app: {name}");
+                match run(&app, name, &req["arguments"]) {
+                    Ok(content) => json!({ "content": content, "isError": false }),
+                    Err(e) => tool_error(e),
+                }
+            }
+            Err(_) => tool_error("Unreadable request."),
+        };
+        if writeln!(writer, "{reply}").is_err() {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+type Out = Result<Value, String>;
+
+fn text(v: impl Into<String>) -> Out {
+    Ok(json!([{ "type": "text", "text": v.into() }]))
+}
+fn data(v: &Value) -> Out {
+    text(serde_json::to_string_pretty(v).unwrap_or_default())
+}
+
+fn str_arg<'a>(a: &'a Value, key: &str) -> Result<&'a str, String> {
+    a[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("\"{key}\" is required."))
+}
+
+fn block<F: std::future::Future>(f: F) -> F::Output {
+    tauri::async_runtime::block_on(f)
+}
+
+/// A 0-200 percent volume as the 0-2 fraction export uses.
+fn volume(a: &Value, key: &str) -> Result<Option<f64>, String> {
+    match &a[key] {
+        Value::Null => Ok(None),
+        v => v
+            .as_f64()
+            .filter(|v| (0.0..=200.0).contains(v))
+            .map(|v| Some(v / 100.0))
+            .ok_or_else(|| format!("\"{key}\" must be 0 to 200.")),
+    }
+}
+
+fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
+    let state = || app.state::<AppState>();
+    match name {
+        "get_status" => {
+            let s = crate::setting_all(app);
+            let jobs = jobs_json(None);
+            data(&json!({
+                "recording": crate::recording_status(app.clone()),
+                "setup": {
+                    "mode": s["mode"], "display_id": s["display_id"], "window_id": s["window_id"], "area": s["area"],
+                    "microphone": if s["mic_id"].as_str().unwrap_or("").is_empty() { json!("off") } else { s["mic_id"].clone() },
+                    "system_audio": s["system_audio"], "camera": s["camera_enabled"], "countdown": s["countdown"],
+                    "quality": s["quality"], "resolution": s["resolution"], "fps": s["fps"], "codec": s["codec"], "format": s["format"],
+                },
+                "permissions": crate::get_permissions(),
+                "recordings_folder": crate::output_dir(app),
+                "exports": jobs,
+            }))
+        }
+        "list_sources" => data(&json!(block(crate::list_sources())?)),
+        "preview_source" => {
+            let kind = str_arg(a, "kind")?;
+            if kind != "display" && kind != "window" {
+                return Err("\"kind\" must be display or window.".into());
+            }
+            let id = a["id"].as_u64().ok_or("\"id\" is required.")? as u32;
+            let width = a["width"].as_f64().unwrap_or(800.0).clamp(160.0, 1600.0);
+            let url = capture::thumbnail(kind, id, width)?;
+            let b64 = url
+                .split_once("base64,")
+                .map(|x| x.1)
+                .ok_or("No preview.")?;
+            Ok(json!([{ "type": "image", "data": b64, "mimeType": "image/jpeg" }]))
+        }
+        "list_devices" => data(&json!(block(crate::list_devices()))),
+        "request_permission" => {
+            let kind = str_arg(a, "kind")?;
+            if !["screen", "microphone", "camera"].contains(&kind) {
+                return Err("Unknown permission.".into());
+            }
+            let ok = block(crate::request_permission(kind.into()));
+            text(if ok {
+                format!("{kind} access is allowed.")
+            } else if kind == "screen" {
+                "Screen recording isn't allowed yet. The user can allow it in System Settings → Privacy & Security, then reopen Cuecast.".into()
+            } else {
+                format!("{kind} access isn't allowed. The user can change it in System Settings → Privacy & Security.")
+            })
+        }
+        "start_recording" => start(app, a),
+        "stop_recording" => {
+            let before = lock(&LAST_IDLE).0;
+            block(crate::stop_recording(app.clone()))?;
+            // Stay under clients' tool time limits (Codex: 60 s); a long save reports "still saving".
+            wait_idle(before, Duration::from_secs(45))
+        }
+        "pause_recording" => {
+            block(crate::pause_recording(app.clone()))?;
+            text("Paused.")
+        }
+        "resume_recording" => {
+            block(crate::resume_recording(app.clone()))?;
+            text("Recording again.")
+        }
+        "restart_recording" => {
+            block(crate::restart_recording(app.clone()))?;
+            text("Restarting: the recording was thrown away and a new one starts after the countdown.")
+        }
+        "discard_recording" => {
+            let before = lock(&LAST_IDLE).0;
+            block(crate::discard_recording(app.clone()))?;
+            wait_idle(before, Duration::from_secs(30))
+        }
+        "select_area" => {
+            crate::select_area(app.clone(), a["display_id"].as_u64().map(|d| d as u32))?;
+            text("The area selector is on screen. Once the user has dragged an area, it's saved; get_status shows it.")
+        }
+        "teleprompter" => {
+            let act = str_arg(a, "action")?;
+            match act {
+                "open" => crate::open_prompter(app.clone())?,
+                "close" => crate::close_prompter(app.clone()),
+                "play" | "pause" | "toggle" | "restart" => {
+                    if !crate::prompter_visible(app) {
+                        if act == "pause" {
+                            return text("The teleprompter isn't open.");
+                        }
+                        crate::open_prompter(app.clone())?;
+                        std::thread::sleep(Duration::from_millis(600));
+                    }
+                    crate::prompter_control(app.clone(), act.into());
+                }
+                _ => return Err("Unknown action.".into()),
+            }
+            text(format!("Teleprompter: {act}."))
+        }
+        "set_script" => {
+            let new = a["text"].as_str().ok_or("\"text\" is required.")?;
+            let _one_at_a_time = lock(&SCRIPT);
+            let script = if a["append"] == true {
+                let old = crate::setting(app, "prompter")["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if old.is_empty() {
+                    new.to_string()
+                } else {
+                    format!("{}\n\n{new}", old.trim_end())
+                }
+            } else {
+                new.to_string()
+            };
+            if script.chars().count() > 200_000 {
+                return Err("The script is too long (over 200,000 characters).".into());
+            }
+            crate::set_settings(
+                app.clone(),
+                state(),
+                json!({ "prompter": { "text": script } }),
+            );
+            refresh(app);
+            let words = script.split_whitespace().count();
+            text(format!(
+                "Script saved: {words} words, about {} min to read.",
+                (words as f64 / 140.0).ceil()
+            ))
+        }
+        "get_settings" => data(&crate::setting_all(app)),
+        "update_settings" => {
+            let patch = check_settings(a.get("settings").unwrap_or(&Value::Null))?;
+            save(app, patch.clone());
+            data(&json!({ "changed": patch }))
+        }
+        "get_shortcuts" => data(&crate::shortcuts::describe()),
+        "set_shortcut" => {
+            let action = str_arg(a, "action")?.to_string();
+            let keys = a["keys"].as_str().map(str::to_string);
+            data(&crate::set_shortcut(app.clone(), state(), action, keys)?)
+        }
+        "show_cuecast" => {
+            crate::show_main_window(app.clone());
+            if let Some(p) = a["page"].as_str() {
+                if !["record", "prompter", "library", "courses", "settings"].contains(&p) {
+                    return Err("Unknown page.".into());
+                }
+                let _ = app.emit_to("main", "mcp-go", p);
+            }
+            text("Cuecast is in front.")
+        }
+        "list_recordings" => {
+            let limit = a["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
+            let all = crate::list_recordings(app.clone());
+            let total = all.len();
+            let list: Vec<Value> = all
+                .into_iter()
+                .take(limit)
+                .map(|r| {
+                    let mut v = json!(r);
+                    v["modified"] = json!(chrono::DateTime::from_timestamp_millis(
+                        v["modified"].as_i64().unwrap_or(0)
+                    )
+                    .map(|d| d
+                        .with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()));
+                    v
+                })
+                .collect();
+            data(&json!({ "total": total, "recordings": list }))
+        }
+        "get_recording" => {
+            let path = str_arg(a, "path")?.to_string();
+            let mut plan = block(crate::export_plan(app.clone(), path))?;
+            // The preview picture would only fill the AI app's context.
+            if let Some(o) = plan.as_object_mut() {
+                o.remove("thumbnail");
+            }
+            data(&plan)
+        }
+        "open_recording" => {
+            let path = str_arg(a, "path")?.to_string();
+            let finder = a["finder"] == true;
+            let own = crate::recording_path(app, &path).is_ok();
+            if own {
+                if finder {
+                    crate::reveal_file(app.clone(), path)?
+                } else {
+                    crate::open_file(app.clone(), path)?
+                }
+            } else if lock(&JOBS)
+                .iter()
+                .any(|j| j.file == path && j.status == "done")
+            {
+                crate::open_export(path, finder)?
+            } else {
+                return Err("Only recordings from list_recordings or files exported from here can be opened.".into());
+            }
+            text(if finder {
+                "Shown in Finder."
+            } else {
+                "Playing."
+            })
+        }
+        "trash_recording" => {
+            let path = str_arg(a, "path")?.to_string();
+            crate::trash_file(app.clone(), path)?;
+            text("Moved to the Trash. The user can restore it from there.")
+        }
+        "export_recording" => export(app, a),
+        "export_status" => {
+            let id = a["id"].as_u64();
+            let list = jobs_json(id);
+            if id.is_some() && list.as_array().is_some_and(|l| l.is_empty()) {
+                return Err("No export with that id was started from here.".into());
+            }
+            data(&list)
+        }
+        "cancel_export" => {
+            let id = a["id"].as_u64().ok_or("\"id\" is required.")?;
+            if !lock(&JOBS)
+                .iter()
+                .any(|j| j.id == id && j.status == "exporting")
+            {
+                return Err("No running export with that id was started from here.".into());
+            }
+            crate::cancel_export(id);
+            text("Cancelling.")
+        }
+        "list_courses" => data(&crate::courses::courses_state()),
+        "create_course" => {
+            let id =
+                crate::courses::course_save(app.clone(), None, str_arg(a, "name")?.into(), None)?;
+            data(&json!({ "id": id }))
+        }
+        "add_tutorial" => {
+            let course = find_course(a)?.0;
+            let args = json!({
+                "course": course, "name": str_arg(a, "name")?, "path": str_arg(a, "path")?,
+                "preset": quality_arg(a)?, "hevc": a["hevc"] == true,
+            });
+            crate::courses::course_add_tutorial(
+                app.clone(),
+                serde_json::from_value(args).map_err(|e| e.to_string())?,
+            )?;
+            text("Exporting the tutorial. list_courses shows its progress.")
+        }
+        "manage_tutorial" => {
+            let (course, c) = find_course(a)?;
+            let want = str_arg(a, "tutorial")?;
+            let t = c["tutorials"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|t| {
+                    t["id"] == want
+                        || t["name"]
+                            .as_str()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(want))
+                })
+                .ok_or("That tutorial isn't in this course.")?;
+            let tid = t["id"].as_str().unwrap_or_default().to_string();
+            match str_arg(a, "action")? {
+                "retry" => crate::courses::course_retry(app.clone(), course, tid)?,
+                "cancel" => crate::courses::course_cancel(tid),
+                "remove" => crate::courses::course_remove_tutorial(app.clone(), course, tid),
+                _ => return Err("Unknown action.".into()),
+            }
+            text("Done.")
+        }
+        "list_youtube" => {
+            let mut v = crate::youtube::youtube_state();
+            let s = lock(&SIGN_IN).clone();
+            if !s.is_empty() {
+                v["sign_in"] = json!(s);
+            }
+            data(&v)
+        }
+        "youtube_add_channel" => {
+            // Signing in can take minutes, longer than clients wait for a tool.
+            {
+                let mut s = lock(&SIGN_IN);
+                if *s == "waiting" {
+                    return text("Google sign-in is already open in the browser.");
+                }
+                *s = "waiting".into();
+            }
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let r = block(crate::youtube::youtube_add_channel(app));
+                *lock(&SIGN_IN) = match r {
+                    Ok(id) => format!("added channel {id}"),
+                    Err(e) => format!("failed: {e}"),
+                };
+            });
+            text("Google sign-in is open in the browser. Once the user has chosen a channel, list_youtube shows it.")
+        }
+        "youtube_publish" => {
+            let privacy = str_arg(a, "privacy")?;
+            if !["private", "unlisted", "public"].contains(&privacy) {
+                return Err("\"privacy\" must be private, unlisted or public.".into());
+            }
+            let kids = a["made_for_kids"].as_bool().ok_or(
+                "\"made_for_kids\" is required: ask the user whether the video is made for kids.",
+            )?;
+            let want = str_arg(a, "channel")?;
+            let yt = crate::youtube::youtube_state();
+            let channel = yt["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["id"] == want || c["title"].as_str().is_some_and(|t| t.eq_ignore_ascii_case(want)) || c["handle"] == want)
+                .and_then(|c| c["id"].as_str())
+                .ok_or("That channel isn't signed in. Use list_youtube, or youtube_add_channel to add it.")?
+                .to_string();
+            let args = json!({
+                "path": str_arg(a, "path")?, "preset": quality_arg(a)?, "hevc": a["hevc"] == true,
+                "mic_volume": volume(a, "mic_volume")?, "system_volume": volume(a, "system_volume")?,
+                "channel": channel, "title": str_arg(a, "title")?,
+                "description": a["description"].as_str().unwrap_or(""),
+                "privacy": privacy, "made_for_kids": kids,
+            });
+            crate::youtube::youtube_publish(
+                app.clone(),
+                serde_json::from_value(args).map_err(|e| e.to_string())?,
+            )?;
+            text(format!(
+                "Exporting, then uploading as {privacy}. list_youtube shows its progress."
+            ))
+        }
+        "manage_youtube_upload" => {
+            let id = str_arg(a, "id")?.to_string();
+            let yt = crate::youtube::youtube_state();
+            if !yt["videos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|v| v["id"] == id.as_str())
+            {
+                return Err("No upload with that id. Use list_youtube.".into());
+            }
+            match str_arg(a, "action")? {
+                "retry" => crate::youtube::youtube_retry(app.clone(), id)?,
+                "cancel" => crate::youtube::youtube_cancel(id),
+                "remove" => crate::youtube::youtube_dismiss(app.clone(), id),
+                "watch" => crate::youtube::youtube_open(id, false)?,
+                "edit" => crate::youtube::youtube_open(id, true)?,
+                _ => return Err("Unknown action.".into()),
+            }
+            text("Done.")
+        }
+        _ => Err(format!("Unknown tool: {name}")),
+    }
+}
+
+fn quality_arg(a: &Value) -> Result<&str, String> {
+    let q = a["quality"].as_str().unwrap_or("high");
+    if ["original", "high", "medium", "low"].contains(&q) {
+        Ok(q)
+    } else {
+        Err("\"quality\" must be original, high, medium or low.".into())
+    }
+}
+
+fn find_course(a: &Value) -> Result<(String, Value), String> {
+    let want = str_arg(a, "course")?;
+    let state = crate::courses::courses_state();
+    state["courses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| {
+            c["id"] == want
+                || c["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(want))
+        })
+        .map(|c| (c["id"].as_str().unwrap_or_default().to_string(), c.clone()))
+        .ok_or_else(|| "That course doesn't exist. Use list_courses.".into())
+}
+
+/// Saves settings and makes every window show them.
+fn save(app: &AppHandle, patch: Value) {
+    let camera = patch.get("camera_enabled").and_then(Value::as_bool);
+    crate::set_settings(app.clone(), app.state::<AppState>(), patch);
+    match camera {
+        Some(true) => {
+            if let Err(e) = crate::open_camera(app.clone()) {
+                log::warn!("camera: {e}");
+            }
+        }
+        Some(false) => crate::close_camera(app.clone()),
+        None => {}
+    }
+    refresh(app);
+}
+
+fn refresh(app: &AppHandle) {
+    let _ = app.emit_to("main", "mcp-refresh", ());
+}
+
+/// Checks a settings change against what the app understands.
+fn check_settings(patch: &Value) -> Result<Value, String> {
+    let Some(p) = patch.as_object().filter(|p| !p.is_empty()) else {
+        return Err("\"settings\" must be an object with the settings to change.".into());
+    };
+    let defaults = crate::default_settings();
+    let one_of = |key: &str, v: &Value, list: &[Value]| {
+        if list.contains(v) {
+            Ok(())
+        } else {
+            Err(format!(
+                "\"{key}\" must be one of {}.",
+                Value::from(list.to_vec())
+            ))
+        }
+    };
+    let range = |key: &str, v: &Value, lo: f64, hi: f64| match v.as_f64() {
+        Some(n) if (lo..=hi).contains(&n) => Ok(()),
+        _ => Err(format!("\"{key}\" must be a number from {lo} to {hi}.")),
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in p {
+        match k.as_str() {
+            "format" => one_of(k, v, &[json!("mp4"), json!("mov")])?,
+            "codec" => one_of(k, v, &[json!("h264"), json!("hevc")])?,
+            "resolution" => one_of(
+                k,
+                v,
+                &["native", "2160", "1440", "1080", "720"].map(Value::from),
+            )?,
+            "fps" => one_of(k, v, &[json!(30), json!(60)])?,
+            "countdown" => one_of(k, v, &[json!(0), json!(3), json!(5)])?,
+            "mode" => one_of(k, v, &["display", "window", "area"].map(Value::from))?,
+            "camera_shape" => one_of(k, v, &["circle", "rounded", "wide"].map(Value::from))?,
+            "camera_size" => range(k, v, 140.0, 420.0)?,
+            "system_volume" | "mic_volume" => range(k, v, 0.0, 200.0)?,
+            "quality" => {
+                if ["resolution", "fps", "codec"]
+                    .iter()
+                    .any(|k| p.contains_key(*k))
+                {
+                    return Err(
+                        "Give either \"quality\" or resolution, fps and codec, not both.".into(),
+                    );
+                }
+                let preset = match v.as_str() {
+                    Some("maximum") => {
+                        json!({ "resolution": "native", "fps": 60, "codec": "hevc" })
+                    }
+                    Some("high") => json!({ "resolution": "1080", "fps": 60, "codec": "h264" }),
+                    Some("balanced") => json!({ "resolution": "1080", "fps": 30, "codec": "hevc" }),
+                    Some("small") => json!({ "resolution": "720", "fps": 30, "codec": "hevc" }),
+                    _ => return Err("\"quality\" must be maximum, high, balanced or small.".into()),
+                };
+                if let Some(o) = preset.as_object() {
+                    out.extend(o.clone());
+                }
+            }
+            "show_cursor" | "show_clicks" | "hide_icons" | "system_audio" | "camera_enabled"
+            | "camera_mirror" => {
+                if !v.is_boolean() {
+                    return Err(format!("\"{k}\" must be true or false."));
+                }
+            }
+            "mic_id" | "camera_id" => {
+                if !v.is_string() {
+                    return Err(format!("\"{k}\" must be a device id (\"\" for none)."));
+                }
+            }
+            "display_id" | "window_id" => {
+                if !v.is_null() && !v.is_u64() {
+                    return Err(format!("\"{k}\" must be an id from list_sources."));
+                }
+            }
+            "area" if !v.is_null() => {
+                if !["x", "y", "width", "height"]
+                    .iter()
+                    .all(|f| v[f].is_number())
+                {
+                    return Err("\"area\" needs x, y, width and height.".into());
+                }
+                if v["width"].as_f64().unwrap_or(0.0) < 50.0
+                    || v["height"].as_f64().unwrap_or(0.0) < 50.0
+                {
+                    return Err("The area must be at least 50 × 50.".into());
+                }
+            }
+            "area" => {}
+            // Recordings, exports and uploads are limited to this folder, so only the user chooses it.
+            "output_dir" => {
+                return Err(
+                    "Only the user can change the recordings folder, in Cuecast's Settings.".into(),
+                )
+            }
+            "prompter" => {
+                let Some(pp) = v.as_object() else {
+                    return Err("\"prompter\" must be an object.".into());
+                };
+                for (pk, pv) in pp {
+                    let key = format!("prompter.{pk}");
+                    match pk.as_str() {
+                        "text" => return Err("Use set_script to change the script.".into()),
+                        "font_size" => range(&key, pv, 18.0, 72.0)?,
+                        "speed" => range(&key, pv, 5.0, 100.0)?,
+                        "line_height" => range(&key, pv, 1.1, 2.2)?,
+                        "opacity" => range(&key, pv, 0.3, 1.0)?,
+                        "width" => range(&key, pv, 300.0, 3000.0)?,
+                        "height" => range(&key, pv, 120.0, 2000.0)?,
+                        "align" => one_of(&key, pv, &[json!("left"), json!("center")])?,
+                        "mirror" | "auto_start" | "guide" => {
+                            if !pv.is_boolean() {
+                                return Err(format!("\"{key}\" must be true or false."));
+                            }
+                        }
+                        _ => return Err(format!("Unknown setting \"{key}\".")),
+                    }
+                }
+            }
+            SETTING => {
+                return Err("Only the user can change whether AI apps control Cuecast.".into())
+            }
+            "shortcuts" => return Err("Use set_shortcut to change shortcuts.".into()),
+            _ if defaults.get(k).is_none() => return Err(format!("Unknown setting \"{k}\".")),
+            _ => return Err(format!("\"{k}\" can't be changed here.")),
+        }
+        if k != "quality" {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    // Keep the quality label in step with what was chosen.
+    if let Some(q) = p.get("quality") {
+        out.insert("quality".into(), q.clone());
+    } else if ["resolution", "fps", "codec"]
+        .iter()
+        .any(|k| out.contains_key(*k))
+    {
+        out.insert("quality".into(), json!("custom"));
+    }
+    Ok(Value::Object(out))
+}
+
+fn start(app: &AppHandle, a: &Value) -> Out {
+    let status = crate::recording_status(app.clone());
+    if status["state"] != "idle" {
+        return Err(format!(
+            "Cuecast is busy ({}).",
+            status["state"].as_str().unwrap_or("")
+        ));
+    }
+    let mut patch = serde_json::Map::new();
+    for (from, to) in [
+        ("mode", "mode"),
+        ("display_id", "display_id"),
+        ("window_id", "window_id"),
+        ("area", "area"),
+        ("system_audio", "system_audio"),
+        ("camera", "camera_enabled"),
+        ("countdown", "countdown"),
+    ] {
+        if let Some(v) = a.get(from).filter(|v| !v.is_null()) {
+            patch.insert(to.into(), v.clone());
+        }
+    }
+    if a.get("area").is_some_and(|v| !v.is_null()) && !patch.contains_key("mode") {
+        patch.insert("mode".into(), json!("area"));
+    }
+    if let Some(m) = a["microphone"].as_str() {
+        patch.insert("mic_id".into(), json!(if m == "off" { "" } else { m }));
+    }
+    if let Some(id) = a["window_id"].as_u64() {
+        let sources = block(crate::list_sources())?;
+        if !sources.windows.iter().any(|w| w.id as u64 == id) {
+            return Err("That window isn't open. Use list_sources.".into());
+        }
+    }
+    if let Some(id) = a["display_id"].as_u64() {
+        let sources = block(crate::list_sources())?;
+        if !sources.displays.iter().any(|d| d.id as u64 == id) {
+            return Err("That display isn't connected. Use list_sources.".into());
+        }
+    }
+    if !patch.is_empty() {
+        let checked = check_settings(&Value::Object(patch))?;
+        save(app, checked);
+        // Let the window take in the new setup before it starts.
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    // Recording would stop at a macOS question the user may not see: ask first.
+    let s = crate::setting_all(app);
+    let perms = json!(crate::get_permissions());
+    if perms["screen"] != true {
+        return Err("Cuecast isn't allowed to record the screen. Use request_permission with kind \"screen\"; the user must allow it in System Settings and reopen Cuecast.".into());
+    }
+    if !s["mic_id"].as_str().unwrap_or("").is_empty() && perms["microphone"] == "prompt" {
+        return Err("macOS hasn't asked for microphone access yet. Use request_permission with kind \"microphone\" first, or start with microphone \"off\".".into());
+    }
+    if s["camera_enabled"] == true && perms["camera"] == "prompt" {
+        return Err("macOS hasn't asked for camera access yet. Use request_permission with kind \"camera\" first, or start with camera false.".into());
+    }
+    // No screen chosen yet (or it was unplugged): record the main one.
+    if s["mode"] == "display" {
+        let sources = block(crate::list_sources())?;
+        let chosen = s["display_id"].as_u64();
+        if !sources.displays.iter().any(|d| Some(d.id as u64) == chosen) {
+            let main = sources
+                .displays
+                .iter()
+                .find(|d| d.is_main)
+                .or(sources.displays.first())
+                .ok_or("No screen is available to record. The Mac may be locked or its displays asleep.")?;
+            save(app, json!({ "display_id": main.id }));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    // Right after Cuecast opens, wait for its window.
+    let ready_by = Instant::now() + Duration::from_secs(15);
+    while !UI_READY.load(Ordering::SeqCst) {
+        if Instant::now() > ready_by {
+            return Err("Cuecast's window isn't ready yet. Try again in a moment.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let countdown = crate::setting(app, "countdown").as_u64().unwrap_or(3);
+    let id = NEXT.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = channel();
+    lock(&STARTS).push((id, tx));
+    let _ = app.emit_to("main", "mcp-start", id);
+    let result = rx.recv_timeout(Duration::from_secs(countdown + 45));
+    lock(&STARTS).retain(|(i, _)| *i != id);
+    match result {
+        Ok(Some(e)) => Err(e),
+        Ok(None) => {
+            let st = crate::recording_status(app.clone());
+            if st["state"] == "recording" || st["state"] == "paused" {
+                text(format!(
+                    "Recording to {}. Use stop_recording to finish.",
+                    st["path"].as_str().unwrap_or("the recordings folder")
+                ))
+            } else {
+                Err(
+                    "The recording didn't start; it may have been cancelled during the countdown."
+                        .into(),
+                )
+            }
+        }
+        Err(_) => Err("Cuecast didn't answer. Check its window.".into()),
+    }
+}
+
+/// The main window's answer to "mcp-start": None when recording started.
+#[tauri::command]
+pub fn mcp_started(id: u64, error: Option<String>) {
+    // The countdown's internal "cancelled" marker starts with a NUL character.
+    let error = error.map(|e| {
+        if e.starts_with('\u{0}') {
+            "The countdown was cancelled, so nothing was recorded.".to_string()
+        } else {
+            e
+        }
+    });
+    if let Some((_, tx)) = lock(&STARTS).iter().find(|(i, _)| *i == id) {
+        let _ = tx.send(error);
+    }
+}
+
+/// The main window can take start requests.
+#[tauri::command]
+pub fn mcp_ready() {
+    UI_READY.store(true, Ordering::SeqCst);
+}
+
+/// For the Settings page: whether AI apps may control Cuecast, and how to connect.
+#[tauri::command]
+pub fn mcp_info() -> Value {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    json!({ "enabled": ENABLED.load(Ordering::SeqCst), "command": exe, "args": ["--mcp"] })
+}
+
+fn wait_idle(before: u64, timeout: Duration) -> Out {
+    let deadline = Instant::now() + timeout;
+    loop {
+        {
+            let last = lock(&LAST_IDLE);
+            if last.0 > before {
+                let v = &last.1;
+                if let Some(e) = v["error"].as_str() {
+                    if v["finished"] != true {
+                        return Err(e.to_string());
+                    }
+                }
+                let mut out = json!({});
+                for k in [
+                    "finished",
+                    "path",
+                    "discarded",
+                    "cancelled",
+                    "warning",
+                    "error",
+                ] {
+                    if !v[k].is_null() {
+                        out[k] = v[k].clone();
+                    }
+                }
+                return data(&out);
+            }
+        }
+        if Instant::now() > deadline {
+            return text("Still saving. get_status shows when it's done.");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn export(app: &AppHandle, a: &Value) -> Out {
+    let path = str_arg(a, "path")?.to_string();
+    let src = crate::recording_path(app, &path)?;
+    let preset = quality_arg(a)?.to_string();
+    let title = match a["file_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(t) => t.to_string(),
+        None => block(crate::export_plan(app.clone(), path.clone()))?["title"]
+            .as_str()
+            .unwrap_or("Recording")
+            .to_string(),
+    };
+    let clean: String = title
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | ':' | '\\') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim_start_matches('.')
+        .chars()
+        .take(120)
+        .collect();
+    let mut clean = if clean.trim().is_empty() {
+        "Recording".to_string()
+    } else {
+        clean
+    };
+    // File names are limited to 255 bytes; leave room for " 2.mp4" and the temporary name.
+    while clean.len() > 200 {
+        clean.pop();
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_lowercase();
+    let dir = crate::output_dir(app).join("Exports");
+    // Held until the export is registered, so two exports never pick the same name.
+    let mut jobs = lock(&JOBS);
+    let taken = |d: &PathBuf, jobs: &Vec<Job>| {
+        d.exists()
+            || jobs
+                .iter()
+                .any(|j| j.status == "exporting" && Path::new(&j.file) == d)
+    };
+    let mut dest = dir.join(format!("{clean}.{ext}"));
+    let mut n = 2;
+    while taken(&dest, &jobs) {
+        dest = dir.join(format!("{clean} {n}.{ext}"));
+        n += 1;
+    }
+    let file = dest.to_string_lossy().to_string();
+    let args = crate::ExportArgs {
+        path,
+        preset,
+        hevc: a["hevc"] == true,
+        mic_volume: volume(a, "mic_volume")?,
+        system_volume: volume(a, "system_volume")?,
+        dest: file.clone(),
+    };
+    let id_cell = Arc::new(AtomicU64::new(0));
+    let (c1, c2) = (id_cell.clone(), id_cell.clone());
+    let hook = crate::ExportHook {
+        progress: Box::new(move |p| {
+            let id = c1.load(Ordering::SeqCst);
+            if let Some(j) = lock(&JOBS).iter_mut().find(|j| j.id == id) {
+                j.progress = p;
+            }
+        }),
+        done: Box::new(move |r| {
+            let id = c2.load(Ordering::SeqCst);
+            if let Some(j) = lock(&JOBS).iter_mut().find(|j| j.id == id) {
+                match r {
+                    Ok(()) => {
+                        j.status = "done";
+                        j.progress = 1.0;
+                    }
+                    Err(e) => {
+                        j.status = if e.to_lowercase().contains("cancel") {
+                            "cancelled"
+                        } else {
+                            "failed"
+                        };
+                        j.error = Some(e);
+                    }
+                }
+            }
+        }),
+    };
+    // Registered before the export can report back.
+    let id = crate::start_export(
+        app.clone(),
+        args,
+        Arc::new(AtomicBool::new(false)),
+        Some(hook),
+    )?;
+    id_cell.store(id, Ordering::SeqCst);
+    jobs.retain(|j| j.status == "exporting" || j.id + 50 > id);
+    jobs.push(Job {
+        id,
+        file: file.clone(),
+        progress: 0.0,
+        status: "exporting",
+        error: None,
+    });
+    drop(jobs);
+    data(&json!({ "id": id, "file": file, "note": "Use export_status to follow it." }))
+}
+
+fn jobs_json(id: Option<u64>) -> Value {
+    json!(lock(&JOBS)
+        .iter()
+        .filter(|j| id.is_none_or(|i| i == j.id))
+        .map(|j| json!({
+            "id": j.id, "file": j.file, "status": j.status,
+            "progress": format!("{:.0}%", j.progress * 100.0), "error": j.error,
+        }))
+        .collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol() {
+        let mut link = Link::default();
+        let init = answer(&mut link, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        let old = answer(&mut link, &json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}})).unwrap();
+        assert!(PROTOCOLS.contains(&old["result"]["protocolVersion"].as_str().unwrap()));
+        assert!(answer(
+            &mut link,
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .is_none());
+        let list = answer(
+            &mut link,
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        )
+        .unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "tool names must be unique");
+        for t in tools {
+            let props = t["inputSchema"]["properties"].as_object().unwrap();
+            for r in t["inputSchema"]["required"].as_array().unwrap() {
+                assert!(props.contains_key(r.as_str().unwrap()), "{}", t["name"]);
+            }
+        }
+        let bad = answer(&mut link, &json!({"jsonrpc":"2.0","id":4,"method":"nope"})).unwrap();
+        assert_eq!(bad["error"]["code"], -32601);
+        let unknown = answer(
+            &mut link,
+            &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"rm_rf"}}),
+        )
+        .unwrap();
+        assert_eq!(unknown["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn settings_checks() {
+        assert!(check_settings(&json!({"fps": 60, "prompter": {"speed": 40}})).is_ok());
+        let q = check_settings(&json!({"quality": "small"})).unwrap();
+        assert_eq!(q["resolution"], "720");
+        assert_eq!(q["quality"], "small");
+        assert_eq!(
+            check_settings(&json!({"fps": 30})).unwrap()["quality"],
+            "custom"
+        );
+        assert!(check_settings(&json!({"area": null})).is_ok());
+        for bad in [
+            json!({"fps": 24}),
+            json!({"claude_control": false}),
+            json!({"shortcuts": {}}),
+            json!({"nonsense": 1}),
+            json!({"mic_volume": 500}),
+            json!({"prompter": {"font_size": 2}}),
+            json!({"prompter": {"evil": 1}}),
+            json!({"output_dir": "/"}),
+            json!({"prompter": {"text": "x"}}),
+            json!({"quality": "small", "fps": 60}),
+            json!({"area": {"x": 0, "y": 0}}),
+            json!({}),
+            json!("fps"),
+        ] {
+            assert!(check_settings(&bad).is_err(), "{bad}");
+        }
+    }
+}
