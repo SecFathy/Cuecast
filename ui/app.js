@@ -1060,6 +1060,8 @@ let updView = '';
 let updError = '';
 let updProgress = null;
 let updRequest = 0;
+let updChecks = 0;
+let updChecked = 0;
 const updInfoReady = invoke('update_info').then((info) => {
   updInfo = info;
   try {
@@ -1114,7 +1116,7 @@ function paintUpdates() {
     notInstalled: () => tr('Cuecast wasn’t updated'),
   }[updView]();
   $('#updSub').textContent = updView === 'available' || running ? tr('You have version {v}.', { v: I18N.ltr(updInfo.version) }) : current;
-  const notes = updView === 'available' ? plainNotes(updFound.notes) : '';
+  const notes = updView === 'available' ? plainNotes(updFound?.notes) : '';
   $('#updNotes').textContent = notes;
   $('#updNotes').classList.toggle('hidden', !notes);
 
@@ -1147,8 +1149,11 @@ function showUpdates(view, error = '') {
 }
 
 async function fetchUpdate() {
+  const number = ++updChecks;
   localStorage.lastUpdateTry = Date.now();
   const found = await invoke('check_update');
+  if (number < updChecked) return;
+  updChecked = number;
   localStorage.lastUpdateCheck = Date.now();
   updFound = found;
   if (found) localStorage.updateFound = JSON.stringify({ ...found, from: updInfo.version });
@@ -1206,7 +1211,12 @@ function closeUpdates() {
 
 $('#updCheck').onclick = checkUpdates;
 $('#updClose').onclick = closeUpdates;
-$('#updGo').onclick = () => (updView === 'failed' ? checkUpdates() : installUpdate());
+$('#updGo').onclick = () => (updView === 'available' ? installUpdate() : checkUpdates());
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !updView) return;
+  e.stopImmediatePropagation();
+  if (updView !== 'downloading') closeUpdates();
+}, true);
 listen('update-progress', (e) => {
   if (updView !== 'downloading') return;
   if (e.payload.installing) showUpdates('installing');
@@ -1232,7 +1242,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   $('#doneOverlay').classList.remove('show');
   if (!exp.running) closeExport();
-  if (updView && updView !== 'downloading') closeUpdates();
 });
 
 // ------------------------------------------------------------------ export

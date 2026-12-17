@@ -1010,7 +1010,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
     let st = app.state::<AppState>();
     {
         if updates::installing() {
-            return Err("Cuecast is installing an update.".into());
+            return Err(i18n::tr("Cuecast is installing an update.").into());
         }
         if !media::permissions().screen {
             media::request_permission("screen");
@@ -2345,7 +2345,7 @@ fn start_export(
     {
         let mut exports = capture::lock(&EXPORTS);
         if updates::installing() {
-            return Err("Cuecast is installing an update.".into());
+            return Err(i18n::tr("Cuecast is installing an update.").into());
         }
         let mut dests = capture::lock(&EXPORT_DESTS);
         if dests.iter().any(|(_, d)| d == &dest) {

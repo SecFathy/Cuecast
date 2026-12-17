@@ -328,7 +328,7 @@
     'Finish the recording before updating.': 'أنهِ التسجيل قبل التحديث.',
     'Cuecast is already being updated.': 'يجري الآن تحديث Cuecast بالفعل.',
     'Cuecast is already up to date.': 'لديك أحدث إصدار من Cuecast بالفعل.',
-    'Cuecast is installing an update.': 'يجري الآن تثبيت تحديث لـ Cuecast.',
+    'Updates aren’t set up in this build.': 'التحديثات غير مُعدّة في هذه النسخة.',
     'Diagnostic logs': 'سجلات التشخيص',
     'Attach these when reporting a problem': 'أرفقها عند الإبلاغ عن مشكلة',
     'Show Logs': 'عرض السجلات',

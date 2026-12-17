@@ -1201,7 +1201,7 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                 }
                 let app = app.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = block(crate::updates::install_update(app)) {
+                    if let Err(e) = block(crate::updates::install_newest(app)) {
                         log::warn!("update from an AI app: {e}");
                     }
                 });
