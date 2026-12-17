@@ -877,13 +877,17 @@ pub(crate) unsafe fn peak_level(buf: &CMSampleBuffer) -> f32 {
     let is_float = flags & 1 != 0; // kAudioFormatFlagIsFloat
     if is_float && bits == 32 {
         bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]).abs())
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_ne_bytes(*c).abs())
             .fold(0.0, f32::max)
     } else if bits == 16 {
         bytes
-            .chunks_exact(2)
-            .map(|c| (i16::from_ne_bytes([c[0], c[1]]) as f32 / 32768.0).abs())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| (i16::from_ne_bytes(*c) as f32 / 32768.0).abs())
             .fold(0.0, f32::max)
     } else {
         0.0

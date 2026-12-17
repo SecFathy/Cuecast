@@ -948,8 +948,8 @@ unsafe fn amplify(buf: &CMSampleBuffer, gain: f32) {
     if block.copy_data_bytes(0, len, ptr) != 0 {
         return;
     }
-    for s in bytes.chunks_exact_mut(2) {
-        let x = i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0 * gain;
+    for s in bytes.as_chunks_mut::<2>().0 {
+        let x = i16::from_le_bytes(*s) as f32 / 32768.0 * gain;
         // Linear up to 0.8, then eases smoothly toward full scale.
         let y = if x.abs() <= 0.8 {
             x
@@ -1049,7 +1049,7 @@ unsafe fn read_pcm(path: &Path, start: f64, dur: f64) -> Option<(f64, Vec<f32>)>
         if block.copy_data_bytes(0, len, std::ptr::NonNull::new(bytes.as_mut_ptr().cast())?) != 0 {
             continue;
         }
-        for frame in bytes.chunks_exact(4) {
+        for frame in bytes.as_chunks::<4>().0 {
             let l = i16::from_le_bytes([frame[0], frame[1]]) as f32;
             let r = i16::from_le_bytes([frame[2], frame[3]]) as f32;
             samples.push((l + r) / 65536.0);

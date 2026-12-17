@@ -96,9 +96,9 @@ pub fn note_level(src: Source, peak: f32) {
     } else {
         &PEAK_MIC
     };
-    let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-        (peak > f32::from_bits(old)).then(|| peak.to_bits())
-    });
+    if peak > 0.0 {
+        cell.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
 }
 
 /// (system, microphone) peaks since the last call, at the chosen volumes.
