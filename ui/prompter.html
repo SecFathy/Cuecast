@@ -9,7 +9,7 @@
   .panel { position: absolute; inset: 0; border-radius: 18px; overflow: hidden; border: 1px solid rgba(255,255,255,.12);
     background: rgba(12, 12, 16, var(--op, .86)); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4);
     display: flex; flex-direction: column; }
-  .bar { height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 8px 0 12px; opacity: .55; transition: opacity .2s; }
+  .bar { height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding-block: 0; padding-inline: 12px 8px; opacity: .55; transition: opacity .2s; }
   body:hover .bar { opacity: 1; }
   .badge { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,.7); pointer-events: none; }
   .badge svg { width: 13px; height: 13px; color: #c084fc; }
@@ -49,8 +49,8 @@
     <span class="val" id="speedVal"></span>
     <button id="faster" title="Faster (↑)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></button>
     <div class="sep"></div>
-    <button id="fontDown" title="Smaller text">A<span style="font-size:9px">−</span></button>
-    <button id="fontUp" title="Bigger text" style="font-size:14px">A<span style="font-size:10px">+</span></button>
+    <button id="fontDown" title="Smaller text" dir="ltr">A<span style="font-size:9px">−</span></button>
+    <button id="fontUp" title="Bigger text" dir="ltr" style="font-size:14px">A<span style="font-size:10px">+</span></button>
     <div class="sep"></div>
     <button id="play" class="play" title="Play / pause (Space)"></button>
     <button id="close" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -63,13 +63,15 @@
   <div class="progress" id="progress"></div>
   <div class="resize" id="resize"></div>
 </div>
+<script src="i18n.js"></script>
 <script>
   const { invoke } = window.__TAURI__.core;
   const { listen, emit } = window.__TAURI__.event;
   const win = window.__TAURI__.window.getCurrentWindow();
   const $ = (id) => document.getElementById(id);
-  const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" fill="currentColor"/></svg>Play';
-  const PAUSE = '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>Pause';
+  const PLAY = '<svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" fill="currentColor"/></svg>';
+  const PAUSE = '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>';
+  const paintPlay = () => { $('play').innerHTML = playing ? PAUSE + tr('Pause') : PLAY + tr('Play'); };
 
   let P = {};
   let offset = 0;
@@ -117,7 +119,7 @@
     if (v && playing) return; // already running: don't start a second loop
     if (v && offset >= maxOffset() - 1) offset = 0; // play at the end = start over
     playing = v;
-    $('play').innerHTML = playing ? PAUSE : PLAY;
+    paintPlay();
     emit('prompter-status', { playing });
     if (playing) { last = performance.now(); requestAnimationFrame(loop); }
   }
@@ -167,6 +169,7 @@
   });
 
   listen('settings-changed', (e) => { P = e.payload.settings.prompter || {}; render(); });
+  I18N.onChange(paintPlay);
   listen('prompter-control', (e) => {
     const a = e.payload;
     if (a === 'play') setPlaying(true);

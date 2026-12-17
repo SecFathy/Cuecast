@@ -17,7 +17,7 @@
     background-image: linear-gradient(rgba(255,255,255,.25) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.25) 1px, transparent 1px);
     background-size: 33.333% 33.333%; background-position: -1px -1px; }
   body.dragging #sel .grid { opacity: 1; }
-  #size { position: fixed; font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 7px; background: rgba(20,20,24,.9); font-variant-numeric: tabular-nums; display: none; pointer-events: none; }
+  #size { position: fixed; font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 7px; background: rgba(20,20,24,.9); font-variant-numeric: tabular-nums; display: none; pointer-events: none; direction: ltr; }
   #bar { position: fixed; display: none; align-items: center; gap: 6px; padding: 6px; border-radius: 14px;
     background: rgba(22,22,28,.92); border: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
     box-shadow: 0 14px 40px rgba(0,0,0,.5); cursor: default; }
@@ -52,6 +52,7 @@
     <button id="cancel">Cancel</button>
     <button id="ok" class="ok">Record this area</button>
   </div>
+<script src="i18n.js"></script>
 <script>
   const { invoke } = window.__TAURI__.core;
   const displayId = Number(new URLSearchParams(location.search).get('display'));

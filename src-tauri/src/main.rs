@@ -5,6 +5,7 @@ mod capture;
 mod courses;
 mod desktop;
 mod google;
+mod i18n;
 mod login;
 mod mcp;
 mod media;
@@ -68,6 +69,7 @@ fn default_settings() -> Value {
         .join("Cuecast");
     json!({
         "output_dir": movies.to_string_lossy(),
+        "language": "system",
         "format": "mp4",
         "quality": "high",
         "resolution": "1080",
@@ -253,7 +255,18 @@ fn set_settings(app: AppHandle, state: tauri::State<'_, AppState>, patch: Value)
         "settings-changed",
         json!({ "settings": full, "patch": patch }),
     );
+    if let Some(lang) = patch.get("language").and_then(Value::as_str) {
+        if i18n::apply(lang) {
+            refresh_tray_language(&app);
+            let _ = app.emit("language-changed", i18n::code());
+        }
+    }
     full
+}
+
+#[tauri::command]
+fn ui_language() -> &'static str {
+    i18n::code()
 }
 
 // ---------------------------------------------------------------------------
@@ -296,22 +309,22 @@ fn refresh_shortcut_labels(app: &AppHandle) {
     let recording = capture::is_recording();
     if let Some(item) = tray_item(&TRAY_RECORD_ITEM) {
         let _ = item.set_text(with_shortcut(
-            if recording {
+            i18n::tr(if recording {
                 "Stop Recording"
             } else {
                 "Start Recording"
-            },
+            }),
             shortcuts::Action::Record,
         ));
     }
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
         let paused = capture::is_paused();
         let _ = item.set_text(with_shortcut(
-            if paused {
+            i18n::tr(if paused {
                 "Resume Recording"
             } else {
                 "Pause Recording"
-            },
+            }),
             shortcuts::Action::Pause,
         ));
     }
@@ -749,7 +762,7 @@ fn with_shortcut(text: &str, action: shortcuts::Action) -> String {
     if l.is_empty() {
         text.to_string()
     } else {
-        format!("{text}   {l}")
+        format!("{text}   {}", i18n::ltr(&l))
     }
 }
 
@@ -770,24 +783,27 @@ fn set_tray_recording(app: &AppHandle, recording: bool) {
             let _ = tray.set_title(None::<&str>);
         }
         let _ = tray.set_tooltip(Some(if recording {
-            "Cuecast — recording"
+            i18n::tr("Cuecast — recording")
         } else {
             "Cuecast"
         }));
     }
     if let Some(item) = tray_item(&TRAY_RECORD_ITEM) {
         let _ = item.set_text(with_shortcut(
-            if recording {
+            i18n::tr(if recording {
                 "Stop Recording"
             } else {
                 "Start Recording"
-            },
+            }),
             shortcuts::Action::Record,
         ));
     }
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
         let _ = item.set_enabled(recording);
-        let _ = item.set_text(with_shortcut("Pause Recording", shortcuts::Action::Pause));
+        let _ = item.set_text(with_shortcut(
+            i18n::tr("Pause Recording"),
+            shortcuts::Action::Pause,
+        ));
     }
 }
 
@@ -805,11 +821,11 @@ fn tray_login_item() -> Option<CheckMenuItem<tauri::Wry>> {
 fn show_login_state(app: &AppHandle, state: login::State) {
     if let Some(item) = tray_login_item() {
         let _ = item.set_checked(state == login::State::On);
-        let _ = item.set_text(if state == login::State::NeedsApproval {
+        let _ = item.set_text(i18n::tr(if state == login::State::NeedsApproval {
             "Open at Login (Needs Approval)"
         } else {
             "Open at Login"
-        });
+        }));
     }
     let _ = app.emit_to("main", "open-at-login", state.as_str());
 }
@@ -931,11 +947,11 @@ fn saved_dock_setting(app: &AppHandle) -> bool {
 fn set_tray_paused(_app: &AppHandle, paused: bool) {
     if let Some(item) = tray_item(&TRAY_PAUSE_ITEM) {
         let _ = item.set_text(with_shortcut(
-            if paused {
+            i18n::tr(if paused {
                 "Resume Recording"
             } else {
                 "Pause Recording"
-            },
+            }),
             shortcuts::Action::Pause,
         ));
     }
@@ -2668,11 +2684,19 @@ fn open_output_dir(app: AppHandle) {
 // App
 // ---------------------------------------------------------------------------
 
-fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
+fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let recording = capture::is_recording();
     let record = MenuItem::with_id(
         app,
         "tray-record",
-        with_shortcut("Start Recording", shortcuts::Action::Record),
+        with_shortcut(
+            i18n::tr(if recording {
+                "Stop Recording"
+            } else {
+                "Start Recording"
+            }),
+            shortcuts::Action::Record,
+        ),
         true,
         None::<&str>,
     )?;
@@ -2681,8 +2705,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let pause = MenuItem::with_id(
         app,
         "tray-pause",
-        with_shortcut("Pause Recording", shortcuts::Action::Pause),
-        false,
+        with_shortcut(
+            i18n::tr(if recording && capture::is_paused() {
+                "Resume Recording"
+            } else {
+                "Pause Recording"
+            }),
+            shortcuts::Action::Pause,
+        ),
+        recording,
         None::<&str>,
     )?;
     *TRAY_PAUSE_ITEM.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -2690,30 +2721,42 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let prompter = MenuItem::with_id(
         app,
         "tray-prompter",
-        "Show / Hide Teleprompter",
+        i18n::tr("Show / Hide Teleprompter"),
         true,
         None::<&str>,
     )?;
-    let show = MenuItem::with_id(app, "tray-show", "Open Cuecast", true, None::<&str>)?;
+    let show = MenuItem::with_id(
+        app,
+        "tray-show",
+        i18n::tr("Open Cuecast"),
+        true,
+        None::<&str>,
+    )?;
     let folder = MenuItem::with_id(
         app,
         "tray-folder",
-        "Open Recordings Folder",
+        i18n::tr("Open Recordings Folder"),
         true,
         None::<&str>,
     )?;
     let at_login = CheckMenuItem::with_id(
         app,
         "tray-login",
-        "Open at Login",
+        i18n::tr("Open at Login"),
         true,
-        false,
+        login::state() == login::State::On,
         None::<&str>,
     )?;
     *TRAY_LOGIN_ITEM.lock().unwrap_or_else(|p| p.into_inner()) =
         Some(capture::SendBox(at_login.clone()));
-    let quit = MenuItem::with_id(app, "tray-quit", "Quit Cuecast", true, None::<&str>)?;
-    let menu = Menu::with_items(
+    let quit = MenuItem::with_id(
+        app,
+        "tray-quit",
+        i18n::tr("Quit Cuecast"),
+        true,
+        None::<&str>,
+    )?;
+    Menu::with_items(
         app,
         &[
             &record,
@@ -2726,7 +2769,23 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             &at_login,
             &quit,
         ],
-    )?;
+    )
+}
+
+fn refresh_tray_language(app: &AppHandle) {
+    let tray = capture::lock(&app.state::<AppState>().tray).clone();
+    let Some(tray) = tray else { return };
+    if let Ok(menu) = tray_menu(app) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    sync_login_state(app);
+    if capture::is_recording() {
+        let _ = tray.set_tooltip(Some(i18n::tr("Cuecast — recording")));
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
+    let menu = tray_menu(app)?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id("cuecast-tray")
         .icon_templated(icon)
@@ -3016,6 +3075,7 @@ fn main() {
                     }
                 }
             }
+            i18n::apply(settings["language"].as_str().unwrap_or("system"));
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 settings_path,
@@ -3206,6 +3266,7 @@ fn main() {
             open_login_items,
             set_presence,
             main_window_shown,
+            ui_language,
             courses::courses_state,
             courses::course_import_client,
             courses::course_sign_in,

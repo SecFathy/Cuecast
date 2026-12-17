@@ -6,25 +6,25 @@
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; }
-  .pill { position: absolute; inset: 6px; border-radius: 999px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 16px;
+  .pill { position: absolute; inset: 6px; border-radius: 999px; display: flex; align-items: center; gap: 4px; padding-block: 0; padding-inline: 16px 8px;
     background: rgba(18,18,22,.86); border: 1px solid rgba(255,255,255,.12);
     backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5);
     box-shadow: 0 10px 30px rgba(0,0,0,.4); }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff453a; box-shadow: 0 0 0 0 rgba(255,69,58,.7); animation: pulse 1.6s infinite; flex-shrink: 0; }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,69,58,.6); } 70% { box-shadow: 0 0 0 9px rgba(255,69,58,0); } 100% { box-shadow: 0 0 0 0 rgba(255,69,58,0); } }
-  .time { white-space: nowrap; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .3px; margin: 0 10px 0 8px; min-width: 52px; }
+  .time { white-space: nowrap; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .3px; margin-block: 0; margin-inline: 8px 10px; min-width: 52px; }
   .grow { flex: 1; height: 100%; }
   button { width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent; color: rgba(255,255,255,.85); display: grid; place-items: center; position: relative; }
   button:hover { background: rgba(255,255,255,.12); color: #fff; }
   button svg { width: 17px; height: 17px; }
-  button.stop { background: #ff453a; color: #fff; width: 38px; height: 38px; margin-left: 4px; }
+  button.stop { background: #ff453a; color: #fff; width: 38px; height: 38px; margin-inline-start: 4px; }
   button.stop:hover { background: #ff5f55; }
   button.on { color: #c4b5fd; }
-  body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-right: 6px; position: relative; }
-  body.paused .dot::after { content: ""; position: absolute; left: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
+  body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-inline-end: 6px; position: relative; }
+  body.paused .dot::after { content: ""; position: absolute; inset-inline-start: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
   body.paused .time { animation: blink 1.2s steps(2, start) infinite; color: #ffd60a; }
   @keyframes blink { to { opacity: .35; } }
-  .state { font-size: 10px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #ffd60a; margin-left: -4px; display: none; }
+  .state { white-space: nowrap; font-size: 10px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #ffd60a; margin-inline-start: -4px; display: none; }
   body.paused .state { display: block; }
   button.pause { background: rgba(255,255,255,.1); }
   button.armed { background: #ff453a !important; color: #fff !important; animation: armpulse .9s ease-in-out infinite; }
@@ -33,7 +33,7 @@
   .levels { display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 6px; position: relative; }
   .levels svg.ic { width: 14px; height: 14px; color: rgba(255,255,255,.55); flex-shrink: 0; }
   #wave { width: 112px; height: 26px; display: block; }
-  .levels .warn { position: absolute; inset: 0 0 0 27px; display: none; align-items: center; font-size: 11px; font-weight: 600; color: #ffd60a; white-space: nowrap; }
+  .levels .warn { position: absolute; inset: 0; inset-inline-start: 27px; display: none; align-items: center; font-size: 11px; font-weight: 600; color: #ffd60a; white-space: nowrap; }
   .levels.silent #wave { opacity: .25; }
   .levels.silent .warn { display: flex; }
   .levels.silent svg.ic { color: #ffd60a; }
@@ -41,6 +41,7 @@
   .sep { width: 1px; height: 20px; background: rgba(255,255,255,.14); margin: 0 4px; }
   [data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%); white-space: nowrap;
     font-size: 11px; padding: 4px 8px; border-radius: 6px; background: rgba(0,0,0,.85); }
+  html:lang(ar) * { letter-spacing: 0 !important; }
 </style>
 </head>
 <body>
@@ -62,6 +63,7 @@
   <button id="discard" title="Discard recording"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
   <button id="stop" class="stop" title="Stop & save (⌘⇧9)"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/></svg></button>
 </div>
+<script src="i18n.js"></script>
 <script>
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -75,17 +77,18 @@
   function setPaused(p) {
     document.body.classList.toggle('paused', p);
     $('pause').innerHTML = p ? RESUME_ICON : PAUSE_ICON;
-    const k = keys.pause ? ` (${keys.pause})` : '';
-    $('pause').title = (p ? 'Resume' : 'Pause') + k;
+    const k = keys.pause ? ` (${I18N.ltr(keys.pause)})` : '';
+    $('pause').title = tr(p ? 'Resume' : 'Pause') + k;
   }
   let keys = {};
   const applyKeys = (list) => {
     for (const sc of list || []) keys[sc.action] = sc.label;
-    $('stop').title = 'Stop & save' + (keys.record ? ` (${keys.record})` : '');
-    $('pp').title = 'Play / pause teleprompter' + (keys.prompter ? ` (${keys.prompter})` : '');
+    $('stop').title = tr('Stop & save') + (keys.record ? ` (${I18N.ltr(keys.record)})` : '');
+    $('pp').title = tr('Play / pause teleprompter') + (keys.prompter ? ` (${I18N.ltr(keys.prompter)})` : '');
     setPaused(document.body.classList.contains('paused'));
   };
   invoke('get_shortcuts').then(applyKeys);
+  I18N.onChange(() => applyKeys([]));
   listen('shortcuts-changed', (e) => applyKeys(e.payload));
   setPaused(false);
   let pausing = false;
@@ -106,14 +109,14 @@
   $('stop').onclick = once(() => invoke('stop_recording'));
   // Destructive actions need a second click within 3 s (button turns red and pulses).
   const CONFIRM_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>';
-  function confirmable(btn, label, fn) {
-    const original = { html: btn.innerHTML, title: btn.title };
+  function confirmable(btn, title, label, fn) {
+    const original = { html: btn.innerHTML };
     let timer = 0;
-    const disarm = () => { clearTimeout(timer); btn.classList.remove('armed'); btn.innerHTML = original.html; btn.title = original.title; };
+    const disarm = () => { clearTimeout(timer); btn.classList.remove('armed'); btn.innerHTML = original.html; btn.title = tr(title); };
     btn.onclick = once(async () => {
       if (!btn.classList.contains('armed')) {
         document.querySelectorAll('button.armed').forEach((b) => b !== btn && b.dispatchEvent(new Event('disarm')));
-        btn.classList.add('armed'); btn.innerHTML = CONFIRM_ICON; btn.title = label;
+        btn.classList.add('armed'); btn.innerHTML = CONFIRM_ICON; btn.title = tr(label);
         timer = setTimeout(disarm, 3000);
         busy = false; // first click only arms
         return;
@@ -123,8 +126,8 @@
     });
     btn.addEventListener('disarm', disarm);
   }
-  confirmable($('discard'), 'Click again to delete this recording', () => invoke('discard_recording'));
-  confirmable($('restart'), 'Click again to throw away this take and start over', () => invoke('restart_recording'));
+  confirmable($('discard'), 'Discard recording', 'Click again to delete this recording', () => invoke('discard_recording'));
+  confirmable($('restart'), 'Restart recording', 'Click again to throw away this take and start over', () => invoke('restart_recording'));
   $('prompter').onclick = () => invoke('toggle_prompter');
   $('pp').onclick = () => invoke('prompter_control', { action: 'toggle' });
   // A click here activates Cuecast; hand the keyboard back to the app being
@@ -176,9 +179,9 @@
     const now = performance.now();
     if (!p.has_mic || p.paused || p.mic > 0.004) silentSince = now;
     box.classList.toggle('silent', now - silentSince > 6000);
-    box.title = box.classList.contains('silent')
+    box.title = tr(box.classList.contains('silent')
       ? 'The microphone has been silent for a while. Check that it is plugged in, unmuted and the right one is selected.'
-      : 'Live audio level' + (p.has_mic && p.has_system ? ' (bright: microphone · dim: system audio)' : '');
+      : p.has_mic && p.has_system ? 'Live audio level (bright: microphone · dim: system audio)' : 'Live audio level');
     drawWave(p.paused);
   });
 

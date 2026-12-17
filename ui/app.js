@@ -68,9 +68,9 @@ function sourcePixels() {
 function outputLabel() {
   const src = sourcePixels();
   const fps = Number(S.fps) || 60;
-  if (!src) return `${RES_LABEL[S.resolution || 'native']} · ${fps} fps`;
+  if (!src) return `${tr(RES_LABEL[S.resolution || 'native'])} · ${I18N.ltr(`${fps} fps`)}`;
   const [w, h] = fitResolution(src[0], src[1], S.resolution || 'native');
-  return `${src[2] ? '≈ ' : ''}${even(w)} × ${even(h)} · ${fps} fps`;
+  return I18N.ltr(`${src[2] ? '≈ ' : ''}${even(w)} × ${even(h)} · ${fps} fps`);
 }
 
 async function applyPreset(key) {
@@ -92,8 +92,8 @@ function renderQuality() {
   // Record page quick picker
   const sel = $('#qualitySelect');
   if (sel) {
-    sel.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.label}</option>`).join('') +
-      (q === 'custom' ? '<option value="custom">Custom</option>' : '');
+    sel.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${tr(p.label)}</option>`).join('') +
+      (q === 'custom' ? `<option value="custom">${tr('Custom')}</option>` : '');
     sel.value = q;
     sel.onchange = () => applyPreset(sel.value);
     $('#qualityOut').textContent = outputLabel();
@@ -103,12 +103,12 @@ function renderQuality() {
   if (grid) {
     grid.innerHTML = Object.entries(PRESETS).map(([k, p]) => `
       <button class="preset ${q === k ? 'on' : ''}" data-k="${k}" role="radio" aria-checked="${q === k}">
-        <div class="t">${p.label}${p.tag ? `<span class="tag">${p.tag}</span>` : ''}</div>
-        <div class="d">${p.desc}</div>
+        <div class="t">${tr(p.label)}${p.tag ? `<span class="tag">${tr(p.tag)}</span>` : ''}</div>
+        <div class="d">${tr(p.desc)}</div>
       </button>`).join('') + `
       <div class="preset custom ${q === 'custom' ? 'on' : ''}" role="radio" aria-checked="${q === 'custom'}">
-        <div class="t">Custom</div>
-        <div class="d">${q === 'custom' ? `${RES_LABEL[S.resolution || 'native']} · ${S.fps} fps · ${S.codec === 'hevc' ? 'HEVC' : 'H.264'}` : 'Change any setting below'}</div>
+        <div class="t">${tr('Custom')}</div>
+        <div class="d">${q === 'custom' ? `${tr(RES_LABEL[S.resolution || 'native'])} · ${I18N.ltr(`${S.fps} fps · ${S.codec === 'hevc' ? 'HEVC' : 'H.264'}`)}` : tr('Change any setting below')}</div>
       </div>`;
     $$('.preset[data-k]', grid).forEach((b) => (b.onclick = () => applyPreset(b.dataset.k)));
     $('#resSelect').value = String(S.resolution || 'native');
@@ -147,17 +147,18 @@ function fmtTime(s) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
 }
-const numFmt = (d) => new Intl.NumberFormat(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const numFmt = (d) => new Intl.NumberFormat(I18N.locale, { minimumFractionDigits: d, maximumFractionDigits: d });
 function fmtSize(b) {
-  if (b > 1e9) return numFmt(2).format(b / 1e9) + ' GB';
-  if (b > 1e6) return numFmt(1).format(b / 1e6) + ' MB';
-  return Math.max(1, Math.round(b / 1e3)) + ' KB';
+  if (b > 1e9) return I18N.ltr(numFmt(2).format(b / 1e9) + ' GB');
+  if (b > 1e6) return I18N.ltr(numFmt(1).format(b / 1e6) + ' MB');
+  return I18N.ltr(Math.max(1, Math.round(b / 1e3)) + ' KB');
 }
 function fmtDate(ms) {
   const d = new Date(ms);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ', ' +
-    d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleDateString(I18N.locale, { month: 'short', day: 'numeric' }) + (I18N.lang === 'ar' ? '، ' : ', ') +
+    d.toLocaleTimeString(I18N.locale, { hour: 'numeric', minute: '2-digit' });
 }
+const displayName = (d) => (d.builtin ? tr('Built-in Display') : d.number ? tr('Display {n}', { n: d.number }) : d.name);
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
 function bindSeg(el, current, onPick) {
@@ -230,7 +231,7 @@ function pumpThumbs() {
 // ------------------------------------------------------------------ navigation
 const PAGE_TITLES = { record: 'New Recording', prompter: 'Teleprompter', library: 'Library', courses: 'Courses', settings: 'Settings' };
 function go(page) {
-  $('#pageTitle').textContent = PAGE_TITLES[page] || 'Cuecast';
+  $('#pageTitle').textContent = PAGE_TITLES[page] ? tr(PAGE_TITLES[page]) : 'Cuecast';
   $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.page === page));
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   if (page === 'library') loadLibrary();
@@ -279,7 +280,7 @@ async function loadSources() {
 function renderDisplays() {
   const list = $('#displayList');
   if (!sources.displays.length) {
-    list.innerHTML = `<div class="muted">No displays available — check Screen Recording permission.</div>`;
+    list.innerHTML = `<div class="muted">${tr('No displays available — check Screen Recording permission.')}</div>`;
     return;
   }
   list.innerHTML = sources.displays.map((d) => `
@@ -287,8 +288,8 @@ function renderDisplays() {
       <div class="thumb" data-thumb="display:${d.id}"><div class="ph">${icon('monitor')}</div></div>
       <div class="check">${icon('check')}</div>
       <div class="meta"><div style="min-width:0">
-        <div class="name">${esc(d.name)}${d.is_main ? ' · Main' : ''}</div>
-        <div class="sub">${d.pixel_width} × ${d.pixel_height}</div>
+        <div class="name">${esc(displayName(d))}${d.is_main ? ' · ' + tr('Main') : ''}</div>
+        <div class="sub">${I18N.ltr(`${d.pixel_width} × ${d.pixel_height}`)}</div>
       </div></div>
     </button>`).join('');
   $$('.source', list).forEach((el) => (el.onclick = () => {
@@ -317,11 +318,11 @@ function renderStage() {
   let key = null, name = '', ic = 'monitor';
   if (S.mode === 'display') {
     const d = sources.displays.find((x) => x.id === S.display_id);
-    if (d) { key = 'display:' + d.id; name = d.name; }
+    if (d) { key = 'display:' + d.id; name = displayName(d); }
   } else if (S.mode === 'window') {
     const w = sources.windows.find((x) => x.id === S.window_id);
     ic = 'window';
-    if (w) { key = 'window:' + w.id; name = w.app || w.title || 'Window'; }
+    if (w) { key = 'window:' + w.id; name = w.app || w.title || tr('Window'); }
   }
   $('#stageName').innerHTML = name ? icon(ic) + esc(name) : '';
   const failed = !!key && stageCache.get(key) === 'none';
@@ -333,7 +334,7 @@ function renderStage() {
       .then((u) => { stageCache.set(key, u || 'none'); renderStage(); })
       .catch(() => { stageCache.set(key, 'none'); renderStage(); });
   }
-  $('#stagePh').innerHTML = icon(ic) + `<span>${failed ? 'No preview available' : key ? 'Loading preview…' : S.mode === 'window' ? 'Choose a window below' : 'Choose a display below'}</span>`;
+  $('#stagePh').innerHTML = icon(ic) + `<span>${tr(failed ? 'No preview available' : key ? 'Loading preview…' : S.mode === 'window' ? 'Choose a window below' : 'Choose a display below')}</span>`;
   $('#stageImg').style.backgroundImage = url ? `url(${url})` : '';
   stage.classList.toggle('has-img', !!url);
 }
@@ -343,7 +344,7 @@ function renderWindows() {
   const list = $('#windowList');
   const wins = sources.windows.filter((w) => !q || (w.title + ' ' + w.app).toLowerCase().includes(q));
   if (!wins.length) {
-    list.innerHTML = `<div class="muted" style="padding:20px 4px">${sources.windows.length ? 'No windows match your search.' : 'No windows found. Open an app and press Refresh.'}</div>`;
+    list.innerHTML = `<div class="muted" style="padding:20px 4px">${tr(sources.windows.length ? 'No windows match your search.' : 'No windows found. Open an app and press Refresh.')}</div>`;
     return;
   }
   list.innerHTML = wins.map((w) => `
@@ -351,8 +352,8 @@ function renderWindows() {
       <div class="thumb" data-thumb="window:${w.id}"><div class="ph">${icon('window')}</div></div>
       <div class="check">${icon('check')}</div>
       <div class="meta"><div style="min-width:0">
-        <div class="name">${esc(w.app || 'Window')}</div>
-        <div class="sub"><bdi>${esc(w.title || 'Untitled')}</bdi> · <span dir="ltr">${Math.round(w.width)}×${Math.round(w.height)}</span></div>
+        <div class="name">${esc(w.app || tr('Window'))}</div>
+        <div class="sub"><bdi>${esc(w.title || tr('Untitled'))}</bdi> · <span dir="ltr">${Math.round(w.width)}×${Math.round(w.height)}</span></div>
       </div></div>
     </button>`).join('');
   $$('.source', list).forEach((el) => (el.onclick = () => {
@@ -367,7 +368,7 @@ $('#refreshWindows').onclick = async () => {
   [...thumbs.keys()].filter((k) => k.startsWith('window:')).forEach((k) => thumbs.delete(k));
   stageCache.clear();
   await loadSources();
-  toast('Window list refreshed');
+  toast(tr('Window list refreshed'));
 };
 
 // ------------------------------------------------------------------ area
@@ -376,12 +377,12 @@ function areaDisplayId() { return (S.area && S.area.display_id) || S.display_id;
 function renderArea() {
   const holder = $('#areaDisplays');
   const did = areaDisplayId();
-  holder.innerHTML = sources.displays.map((d) => `<button data-v="${d.id}">${esc(d.name)}</button>`).join('');
+  holder.innerHTML = sources.displays.map((d) => `<button data-v="${d.id}">${esc(displayName(d))}</button>`).join('');
   bindSeg(holder, did, (v) => {
     save({ display_id: Number(v), area: null }).then(renderArea);
   });
   const disp = sources.displays.find((d) => d.id === did) || sources.displays[0];
-  $('#areaDisplayName').textContent = disp ? `${disp.pixel_width} × ${disp.pixel_height}` : '';
+  $('#areaDisplayName').textContent = disp ? I18N.ltr(`${disp.pixel_width} × ${disp.pixel_height}`) : '';
   const url = disp && thumbs.get('display:' + disp.id);
   $('#areaPreview').style.backgroundImage = url ? `url(${url})` : '';
   if (disp && !url) fillThumb('display', disp.id, 1280);
@@ -394,28 +395,28 @@ function renderArea() {
     sel.style.width = (a.width / disp.width) * 100 + '%';
     sel.style.height = (a.height / disp.height) * 100 + '%';
     const scale = disp.pixel_width / disp.width;
-    $('#areaSize').textContent = `${Math.round(a.width * scale)} × ${Math.round(a.height * scale)}`;
-    $('#areaSub').textContent = `Starts at ${Math.round(a.x)}, ${Math.round(a.y)} on ${disp.name}`;
-    $('#pickArea').innerHTML = icon('crop') + 'Change area';
+    $('#areaSize').textContent = I18N.ltr(`${Math.round(a.width * scale)} × ${Math.round(a.height * scale)}`);
+    $('#areaSub').textContent = tr('Starts at {x}, {y} on {name}', { x: Math.round(a.x), y: Math.round(a.y), name: displayName(disp) });
+    $('#pickArea').innerHTML = icon('crop') + tr('Change area');
   } else {
     sel.classList.add('hidden');
-    $('#areaSize').textContent = 'No area selected';
-    $('#areaSub').textContent = 'Drag on screen to choose exactly what to record.';
-    $('#pickArea').innerHTML = icon('crop') + 'Select area on screen';
+    $('#areaSize').textContent = tr('No area selected');
+    $('#areaSub').textContent = tr('Drag on screen to choose exactly what to record.');
+    $('#pickArea').innerHTML = icon('crop') + tr('Select area on screen');
   }
 }
 $('#pickArea').onclick = () => invoke('select_area', { displayId: areaDisplayId() ?? null }).catch((e) => toast(String(e), 'err'));
 
 // ------------------------------------------------------------------ camera
-function renderCameraOptions() {
+function renderCameraOptions(persist = true) {
   const sel = $('#camSelect');
   sel.innerHTML = devices.cameras.length
     ? devices.cameras.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')
-    : '<option value="">No camera found</option>';
+    : `<option value="">${tr('No camera found')}</option>`;
   if (S.camera_id && devices.cameras.find((c) => c.id === S.camera_id)) sel.value = S.camera_id;
   else if (devices.cameras[0]) {
     sel.value = devices.cameras[0].id;
-    save({ camera_id: devices.cameras[0].id, camera_name: devices.cameras[0].name });
+    if (persist) save({ camera_id: devices.cameras[0].id, camera_name: devices.cameras[0].name });
   }
   sel.onchange = () => {
     const c = devices.cameras.find((x) => x.id === sel.value);
@@ -426,7 +427,7 @@ function renderCameraOptions() {
 function paintCamEnabled() {
   $('#camEnabled').checked = !!S.camera_enabled;
   $('#camOptions').classList.toggle('hidden', !S.camera_enabled);
-  $('#camOffHint').textContent = S.camera_enabled ? 'A floating bubble you can drag anywhere.' : 'Add a camera overlay.';
+  $('#camOffHint').textContent = tr(S.camera_enabled ? 'A floating bubble you can drag anywhere.' : 'Add a camera overlay.');
 }
 $('#camEnabled').onchange = async (e) => {
   const on = e.target.checked;
@@ -469,8 +470,8 @@ function stopMeter() {
   meter = { stream: null, ctx: null, raf: 0 };
   waveHist.fill(0);
   drawMicWave();
-  $('#micTest').textContent = 'Test';
-  setMicStatus(S.mic_id ? (micIsBluetooth() ? 'Click Test to check this headset' : 'Paused — click Test to listen') : '', '');
+  $('#micTest').textContent = tr('Test');
+  setMicStatus(S.mic_id ? tr(micIsBluetooth() ? 'Click Test to check this headset' : 'Paused — click Test to listen') : '', '');
 }
 function setMicStatus(text, kind) {
   const el = $('#micStatus');
@@ -505,8 +506,8 @@ async function startMeter(manual = false) {
   stopMeter();
   if (!want) return;
   const gen = meterGen;
-  $('#micTest').textContent = 'Stop';
-  setMicStatus('Listening…', '');
+  $('#micTest').textContent = tr('Stop');
+  setMicStatus(tr('Listening…'), '');
   // A Test run lasts 10 s and keeps going while you switch apps; then it goes
   // back to the automatic mode.
   if (manual) meterTimer = setTimeout(() => { stopMeter(); startMeter(false); }, 10000);
@@ -526,8 +527,8 @@ async function startMeter(manual = false) {
       const match = find(list);
       if (!match) {
         // Never show the level of a different (default) microphone.
-        $('#micTest').textContent = 'Test';
-        setMicStatus('Can’t check this microphone — is it connected?', 'bad');
+        $('#micTest').textContent = tr('Test');
+        setMicStatus(tr('Can’t check this microphone — is it connected?'), 'bad');
         return;
       }
       constraints.audio.deviceId = { exact: match.deviceId };
@@ -542,7 +543,7 @@ async function startMeter(manual = false) {
     const buf = new Float32Array(an.fftSize);
     meter = { stream, ctx, raf: 0 };
     meterStats = { since: performance.now(), loud: 0, clip: 0, last: 0 };
-    stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (gen === meterGen) { stopMeter(); setMicStatus('The microphone was disconnected', 'bad'); } });
+    stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (gen === meterGen) { stopMeter(); setMicStatus(tr('The microphone was disconnected'), 'bad'); } });
     let lastPush = 0;
     const tick = (t) => {
       if (gen !== meterGen) return;
@@ -562,10 +563,10 @@ async function startMeter(manual = false) {
         if (now - meterStats.last > 400) {
           meterStats.last = now;
           const vol = S.mic_volume ?? 100;
-          if (vol === 0) setMicStatus('Muted by the volume slider', 'warn');
-          else if (now - meterStats.clip < 1500) setMicStatus('Too loud — lower the volume', 'bad');
-          else if (now - meterStats.loud < 2500) setMicStatus('Working — sounds good', 'good');
-          else if (now - meterStats.since > 3000) setMicStatus('Very quiet — say something, or check the mic', 'warn');
+          if (vol === 0) setMicStatus(tr('Muted by the volume slider'), 'warn');
+          else if (now - meterStats.clip < 1500) setMicStatus(tr('Too loud — lower the volume'), 'bad');
+          else if (now - meterStats.loud < 2500) setMicStatus(tr('Working — sounds good'), 'good');
+          else if (now - meterStats.since > 3000) setMicStatus(tr('Very quiet — say something, or check the mic'), 'warn');
         }
       }
       meter.raf = requestAnimationFrame(tick);
@@ -573,12 +574,12 @@ async function startMeter(manual = false) {
     meter.raf = requestAnimationFrame(tick);
   } catch (e) {
     if (gen !== meterGen) return;
-    $('#micTest').textContent = 'Test';
+    $('#micTest').textContent = tr('Test');
     const blocked = e && e.name === 'NotAllowedError';
-    setMicStatus(blocked ? 'Microphone access is blocked' : 'Couldn’t open this microphone', 'bad');
-    if (manual) showError(blocked
+    setMicStatus(tr(blocked ? 'Microphone access is blocked' : 'Couldn’t open this microphone'), 'bad');
+    if (manual) showError(tr(blocked
       ? 'Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone.'
-      : 'Couldn’t open this microphone. It may be unplugged or in use by another app.');
+      : 'Couldn’t open this microphone. It may be unplugged or in use by another app.'));
   }
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopMeter(); else startMeter(false); });
@@ -597,9 +598,9 @@ navigator.mediaDevices?.addEventListener('devicechange', debounce(async () => {
 }, 600));
 $('#micTest').onclick = () => (meter.stream ? stopMeter() : startMeter(true));
 
-function renderMics() {
+function renderMics(persist = true) {
   const sel = $('#micSelect');
-  sel.innerHTML = `<option value="default">System default</option>` +
+  sel.innerHTML = `<option value="default">${tr('System default')}</option>` +
     devices.microphones.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
   // With the microphone off, the list keeps showing the one used last.
   const want = S.mic_id || S.last_mic_id || 'default';
@@ -607,7 +608,7 @@ function renderMics() {
   if (sel.value !== want) {
     // The saved microphone is no longer connected: really switch to the default one.
     sel.value = 'default';
-    save(S.mic_id ? { mic_id: 'default' } : { last_mic_id: 'default' });
+    if (persist) save(S.mic_id ? { mic_id: 'default' } : { last_mic_id: 'default' });
   }
   paintMicOn();
   const btHint = () => {
@@ -632,7 +633,7 @@ $('#micOn').onchange = async (e) => {
 
 // Separate volumes for the microphone and system audio (percent; 100 = as captured).
 function renderVolumes() {
-  const pct = (v) => (v === 0 ? 'Muted' : numFmt(0).format(v) + '%');
+  const pct = (v) => (v === 0 ? tr('Muted') : numFmt(0).format(v) + '%');
   const bind = (id, key) => {
     const el = bindRange(id, S[key] ?? 100, pct, async (v) => { await save({ [key]: v }); volHint(); renderSummary(); });
     el.ondblclick = async () => { el._cancelSave?.(); el.value = 100; paintRange(el); $('#' + id + 'Val').textContent = pct(100); await save({ [key]: 100 }); volHint(); renderSummary(); };
@@ -657,7 +658,7 @@ function renderRecordPanel() {
   bindSwitch('camMirror', S.camera_mirror, (v) => save({ camera_mirror: v }));
   bindSeg($('#countdownSeg'), S.countdown, (v) => save({ countdown: Number(v) }));
   bindSeg($('#camShape'), S.camera_shape, async (v) => { await save({ camera_shape: v }); invoke('resize_camera'); });
-  bindRange('camSize', S.camera_size, (v) => v + ' px', async (v) => { await save({ camera_size: v }); invoke('resize_camera'); });
+  bindRange('camSize', S.camera_size, (v) => I18N.ltr(v + ' px'), async (v) => { await save({ camera_size: v }); invoke('resize_camera'); });
   $('#prompterOn').onchange = async (e) => {
     try { await invoke(e.target.checked ? 'open_prompter' : 'close_prompter'); }
     catch (err) { e.target.checked = !e.target.checked; showError(err); }
@@ -673,19 +674,19 @@ function renderSummary() {
   const chips = [];
   if (S.mode === 'display') {
     const d = sources.displays.find((x) => x.id === S.display_id);
-    chips.push([icon('monitor'), d ? d.name : 'Display', true]);
+    chips.push([icon('monitor'), d ? displayName(d) : tr('Display'), true]);
   } else if (S.mode === 'window') {
     const w = sources.windows.find((x) => x.id === S.window_id);
-    chips.push([icon('window'), w ? w.app : 'Pick a window', true]);
+    chips.push([icon('window'), w ? w.app : tr('Pick a window'), true]);
   } else {
-    chips.push([icon('crop'), S.area ? `${Math.round(S.area.width)}×${Math.round(S.area.height)} area` : 'Pick an area', true]);
+    chips.push([icon('crop'), S.area ? tr('{size} area', { size: I18N.ltr(`${Math.round(S.area.width)}×${Math.round(S.area.height)}`) }) : tr('Pick an area'), true]);
   }
-  chips.push([icon('camera'), 'Camera', !!S.camera_enabled]);
-  const mic = S.mic_id ? (S.mic_id === 'default' ? 'Default mic' : (devices.microphones.find((m) => m.id === S.mic_id) || {}).name || 'Mic') : 'Mic';
-  const vol = (v) => ((v ?? 100) === 100 ? '' : ' · ' + ((v ?? 100) === 0 ? 'muted' : numFmt(0).format(v) + '%'));
+  chips.push([icon('camera'), tr('Camera'), !!S.camera_enabled]);
+  const mic = S.mic_id ? (S.mic_id === 'default' ? tr('Default mic') : (devices.microphones.find((m) => m.id === S.mic_id) || {}).name || tr('Mic')) : tr('Mic');
+  const vol = (v) => ((v ?? 100) === 100 ? '' : ' · ' + ((v ?? 100) === 0 ? tr('muted') : numFmt(0).format(v) + '%'));
   chips.push([icon('mic'), mic + (S.mic_id ? vol(S.mic_volume) : ''), !!S.mic_id]);
-  chips.push([icon('speaker'), 'System audio' + (S.system_audio ? vol(S.system_volume) : ''), !!S.system_audio]);
-  if (prompterOpen) chips.push([icon('script'), 'Prompter', true]);
+  chips.push([icon('speaker'), tr('System audio') + (S.system_audio ? vol(S.system_volume) : ''), !!S.system_audio]);
+  if (prompterOpen) chips.push([icon('script'), tr('Prompter'), true]);
   el.innerHTML = chips.map(([i, t, on]) => `<span class="chip ${on ? '' : 'off'}">${i}<span class="tx">${esc(t)}</span></span>`).join('');
 }
 
@@ -704,25 +705,25 @@ async function startRecordingInner() {
   const perms = await invoke('get_permissions');
   if (!perms.screen) {
     await surface(); go('settings');
-    return fail('Cuecast needs Screen Recording permission. Allow it in System Settings, then quit and reopen Cuecast.');
+    return fail(tr('Cuecast needs Screen Recording permission. Allow it in System Settings, then quit and reopen Cuecast.'));
   }
   // Re-check sources so a closed window or unplugged display is caught before the countdown.
   await loadSources();
   if (S.mode === 'window' && !sources.windows.find((w) => w.id === S.window_id)) {
     await surface(); go('record'); setMode('window');
-    return fail(S.window_id ? 'That window was closed. Pick another window to record.' : 'Pick a window to record first.');
+    return fail(tr(S.window_id ? 'That window was closed. Pick another window to record.' : 'Pick a window to record first.'));
   }
   if (S.mode === 'area' && !S.area) {
     await surface(); go('record'); setMode('area');
-    return fail('Select an area on screen first.');
+    return fail(tr('Select an area on screen first.'));
   }
   if (S.mic_id && (perms.microphone === 'denied' || perms.microphone === 'restricted')) {
     await surface(); go('record');
-    return fail('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or turn the microphone off.');
+    return fail(tr('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or turn the microphone off.'));
   }
   if (S.camera_enabled && (perms.camera === 'denied' || perms.camera === 'restricted')) {
     await surface(); go('record');
-    return fail('Camera access is blocked. Allow it in System Settings → Privacy & Security → Camera, or turn the camera off.');
+    return fail(tr('Camera access is blocked. Allow it in System Settings → Privacy & Security → Camera, or turn the camera off.'));
   }
   if (S.mic_id && perms.microphone === 'prompt') await invoke('request_permission', { kind: 'microphone' });
   if (S.camera_enabled && perms.camera === 'prompt') await invoke('request_permission', { kind: 'camera' });
@@ -769,8 +770,8 @@ $('#recordBtn').onclick = () => startRecording();
 function words(t) { return (t.trim().match(/\S+/g) || []).length; }
 function updateWordStats() {
   const n = words($('#tpText').value);
-  $('#tpWords').textContent = n.toLocaleString();
-  $('#tpTime').textContent = fmtTime((n / 140) * 60);
+  $('#tpWords').innerHTML = tr('{n} words', { n: `<b>${n.toLocaleString(I18N.locale)}</b>` });
+  $('#tpTime').innerHTML = tr('≈ {t} speaking time', { t: `<b>${fmtTime((n / 140) * 60)}</b>` });
 }
 // Local edits win: `pendingText` holds text typed but not yet echoed back.
 let pendingText = null;
@@ -794,7 +795,7 @@ function renderPrompterControls() {
   const p = S.prompter || {};
   if (pendingText === null && document.activeElement !== $('#tpText') && $('#tpText').value !== p.text) $('#tpText').value = p.text || '';
   updateWordStats();
-  bindRange('tpFont', p.font_size, (v) => v + ' pt', (v) => save({ prompter: { font_size: v } }));
+  bindRange('tpFont', p.font_size, (v) => I18N.ltr(v + ' pt'), (v) => save({ prompter: { font_size: v } }));
   bindRange('tpSpeed', p.speed, (v) => v, (v) => save({ prompter: { speed: v } }));
   bindRange('tpLine', p.line_height, (v) => v.toFixed(2), (v) => save({ prompter: { line_height: v } }));
   bindRange('tpOpacity', p.opacity, (v) => Math.round(v * 100) + '%', (v) => save({ prompter: { opacity: v } }));
@@ -804,8 +805,8 @@ function renderPrompterControls() {
   bindSwitch('tpMirror', p.mirror, (v) => save({ prompter: { mirror: v } }));
 }
 function paintPrompterButtons() {
-  $('#tpOpen').innerHTML = prompterOpen ? icon('eyeoff') + 'Hide Teleprompter' : icon('eye') + 'Show Teleprompter';
-  $('#tpPlay').innerHTML = prompterPlaying ? icon('pause') + 'Pause' : icon('play') + 'Play';
+  $('#tpOpen').innerHTML = prompterOpen ? icon('eyeoff') + tr('Hide Teleprompter') : icon('eye') + tr('Show Teleprompter');
+  $('#tpPlay').innerHTML = prompterPlaying ? icon('pause') + tr('Pause') : icon('play') + tr('Play');
   $('#prompterOn').checked = prompterOpen;
   renderSummary();
 }
@@ -834,7 +835,7 @@ $('#tpRestart').onclick = () => invoke('prompter_control', { action: 'restart' }
 let libraryGen = 0;
 async function confirmDialog(message) {
   const d = window.__TAURI__.dialog;
-  if (d && d.ask) return d.ask(message, { title: 'Cuecast', kind: 'warning', okLabel: 'Move to Trash', cancelLabel: 'Cancel' });
+  if (d && d.ask) return d.ask(message, { title: 'Cuecast', kind: 'warning', okLabel: tr('Move to Trash'), cancelLabel: tr('Cancel') });
   return confirm(message);
 }
 async function loadLibrary() {
@@ -842,18 +843,18 @@ async function loadLibrary() {
   const files = await invoke('list_recordings');
   if (gen !== libraryGen) return;
   $('#libCount').textContent = files.length || '';
-  $('#libSub').textContent = files.length ? `${files.length} recording${files.length > 1 ? 's' : ''} · ${S.output_dir}` : S.output_dir;
+  $('#libSub').textContent = files.length ? tr(files.length > 1 ? '{n} recordings · {dir}' : '{n} recording · {dir}', { n: files.length, dir: I18N.ltr(S.output_dir) }) : I18N.ltr(S.output_dir);
   $('#libEmpty').classList.toggle('hidden', files.length > 0);
   const grid = $('#libGrid');
   grid.innerHTML = files.map((f, i) => `
     <div class="vid" data-i="${i}">
-      <div class="thumb" data-open="${i}" role="button" tabindex="0" aria-label="Play ${esc(f.name)}">${f.kind === 'project' ? `<span class="kind">${icon('project')}Project</span>` : ''}<span class="dur hidden"></span><div class="play"><div>${icon('play')}</div></div></div>
+      <div class="thumb" data-open="${i}" role="button" tabindex="0" aria-label="${esc(tr('Play {name}', { name: f.name }))}">${f.kind === 'project' ? `<span class="kind">${icon('project')}${tr('Project')}</span>` : ''}<span class="dur hidden"></span><div class="play"><div>${icon('play')}</div></div></div>
       <div class="info"><div class="n" dir="auto" title="${esc(f.name)}">${esc(f.name)}</div>
         <div class="s"><span>${fmtDate(f.modified)}</span><span>·</span><span>${fmtSize(f.size)}</span></div></div>
       <div class="actions">
-        <button class="btn sm ghost" data-export="${i}">${icon('export')}Export</button>
-        <button class="btn sm ghost" data-reveal="${i}" aria-label="Show in Finder" title="Show in Finder">${icon('folder')}</button>
-        <button class="btn sm ghost danger" data-trash="${i}" aria-label="Delete" title="Delete">${icon('trash')}</button>
+        <button class="btn sm ghost" data-export="${i}">${icon('export')}${tr('Export')}</button>
+        <button class="btn sm ghost" data-reveal="${i}" aria-label="${esc(tr('Show in Finder'))}" title="${esc(tr('Show in Finder'))}">${icon('folder')}</button>
+        <button class="btn sm ghost danger" data-trash="${i}" aria-label="${esc(tr('Delete'))}" title="${esc(tr('Delete'))}">${icon('trash')}</button>
       </div>
     </div>`).join('');
   $$('[data-open]', grid).forEach((el) => {
@@ -864,9 +865,8 @@ async function loadLibrary() {
   $$('[data-export]', grid).forEach((el) => (el.onclick = () => openExport(files[el.dataset.export].path)));
   $$('[data-trash]', grid).forEach((el) => (el.onclick = async () => {
     const f = files[el.dataset.trash];
-    const what = f.kind === 'project' ? `the project “${f.name}” (its video and separate audio)` : `“${f.name}”`;
-    if (!(await confirmDialog(`Move ${what} to the Trash?`))) return;
-    try { await invoke('trash_file', { path: f.path }); toast('Moved to Trash'); loadLibrary(); }
+    if (!(await confirmDialog(tr(f.kind === 'project' ? 'Move the project “{name}” (its video and separate audio) to the Trash?' : 'Move “{name}” to the Trash?', { name: f.name })))) return;
+    try { await invoke('trash_file', { path: f.path }); toast(tr('Moved to Trash')); loadLibrary(); }
     catch (e) { toast(String(e), 'err'); }
   }));
   const queue = files.map((f, i) => [f, i]);
@@ -899,6 +899,7 @@ async function renderSettings() {
   // LRM marks keep slashes in place inside the right-to-left truncation container.
   $('#outDir').textContent = '\u200E' + S.output_dir + '\u200E';
   $('#outDir').title = S.output_dir;
+  bindSeg($('#langSeg'), S.language || 'system', (v) => save({ language: v }));
   bindSeg($('#fmtSeg'), S.format, (v) => save({ format: v }));
   renderQuality();
   bindSwitch('showCursor', S.show_cursor, (v) => save({ show_cursor: v }));
@@ -911,7 +912,7 @@ async function renderSettings() {
 async function renderAiApps() {
   const info = await invoke('mcp_info');
   const on = !!S.claude_control;
-  bindSwitch('mcpOn', on, async (v) => { await save({ claude_control: v }); renderAiApps(); if (v) toast('AI apps can now control Cuecast. Add it to your app below.'); });
+  bindSwitch('mcpOn', on, async (v) => { await save({ claude_control: v }); renderAiApps(); if (v) toast(tr('AI apps can now control Cuecast. Add it to your app below.')); });
   $$('.mcp-row').forEach((r) => r.classList.toggle('hidden', !on));
   const q = (t) => (/^[\w\/.\-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`);
   const exe = `${q(info.command)} --mcp`;
@@ -928,8 +929,8 @@ async function renderAiApps() {
   $$('[data-mcp-copy]').forEach((b) => {
     const k = b.dataset.mcpCopy;
     b.onclick = () => copyText(cmds[k], k === 'desktop'
-      ? 'Copied. Paste it inside "mcpServers" and restart Claude.'
-      : 'Command copied. Paste it in Terminal, then start a new session.');
+      ? tr('Copied. Paste it inside "mcpServers" and restart Claude.')
+      : tr('Command copied. Paste it in Terminal, then start a new session.'));
   });
 }
 async function copyText(t, done) {
@@ -951,7 +952,7 @@ let loginBusy = false;
 let loginFailed = false;
 function paintLoginState(st) {
   $('#openAtLogin').checked = st === 'on';
-  $('#openAtLoginHint').textContent = LOGIN_HINTS[st] || LOGIN_HINTS.off;
+  $('#openAtLoginHint').textContent = tr(LOGIN_HINTS[st] || LOGIN_HINTS.off);
   $('#openLoginItems').classList.toggle('hidden', st !== 'approval' && !loginFailed);
 }
 async function refreshLoginState() {
@@ -970,7 +971,7 @@ $('#openAtLogin').onchange = async (e) => {
   } catch (err) {
     loginFailed = true;
     st = await invoke('get_open_at_login').catch(() => 'off');
-    toast('Couldn’t change Open at login. ' + err, 'err', 9000);
+    toast(tr('Couldn’t change Open at login.') + ' ' + err, 'err', 9000);
   } finally {
     loginBusy = false;
     el.disabled = false;
@@ -982,7 +983,7 @@ listen('open-at-login', (e) => { if (!loginBusy) paintLoginState(String(e.payloa
 listen('login-error', (e) => {
   loginFailed = true;
   go('settings');
-  toast('Couldn’t change Open at login. ' + e.payload, 'err', 9000);
+  toast(tr('Couldn’t change Open at login.') + ' ' + e.payload, 'err', 9000);
 });
 window.addEventListener('focus', refreshLoginState);
 
@@ -993,14 +994,14 @@ function renderPresence() {
   $('#showDock').checked = dock;
   $('#showMenuBar').disabled = menuBar && !dock;
   $('#showDock').disabled = dock && !menuBar;
-  $('#showMenuBarHint').textContent = menuBar && !dock ? 'Stays on while Cuecast is hidden from the Dock' : 'Cuecast’s icon in the menu bar';
-  $('#showDockHint').textContent = dock && !menuBar ? 'Stays on while Cuecast is hidden from the menu bar' : 'Cuecast’s icon in the Dock';
+  $('#showMenuBarHint').textContent = tr(menuBar && !dock ? 'Stays on while Cuecast is hidden from the Dock' : 'Cuecast’s icon in the menu bar');
+  $('#showDockHint').textContent = tr(dock && !menuBar ? 'Stays on while Cuecast is hidden from the menu bar' : 'Cuecast’s icon in the Dock');
 }
 async function setPresence(menuBar, dock) {
   try {
     S = await invoke('set_presence', { menuBar, dock });
   } catch (err) {
-    toast(String(err), 'err');
+    toast(tr(String(err)), 'err');
   }
   renderPresence();
 }
@@ -1010,10 +1011,10 @@ $('#outReveal').onclick = () => invoke('open_output_dir');
 $('#outChange').onclick = async () => {
   let dir = null;
   try {
-    if (window.__TAURI__.dialog) dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: S.output_dir, title: 'Choose recordings folder' });
+    if (window.__TAURI__.dialog) dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: S.output_dir, title: tr('Choose recordings folder') });
     else dir = await invoke('plugin:dialog|open', { options: { directory: true, defaultPath: S.output_dir } });
   } catch (e) { toast(String(e), 'err'); }
-  if (dir) { await save({ output_dir: dir }); renderSettings(); toast('Recordings will be saved to ' + dir); }
+  if (dir) { await save({ output_dir: dir }); renderSettings(); toast(tr('Recordings will be saved to {dir}', { dir: I18N.ltr(dir) })); }
 };
 
 async function renderPermissions() {
@@ -1025,13 +1026,13 @@ async function renderPermissions() {
     ['camera', 'Camera', 'For the camera bubble', p.camera],
   ];
   const label = { granted: ['ok', 'Allowed'], denied: ['bad', 'Not allowed'], restricted: ['bad', 'Restricted'], prompt: ['warn', 'Not requested'] };
-  $('#permList').innerHTML = rows.map(([k, t, d, st]) => {
+  $('#permList').innerHTML = rows.map(([k, title, desc, st]) => {
     const [cls, txt] = label[st] || label.prompt;
     const btn = st === 'granted' ? '' : st === 'prompt'
-      ? `<button class="btn sm" data-req="${k}">Allow</button>`
-      : `<button class="btn sm" data-open="${k}">Open Settings</button>`;
-    return `<div class="row"><div class="label"><div class="t">${t}</div><div class="d">${d}</div></div>
-      <span class="status ${cls}"><i></i>${txt}</span>${btn}</div>`;
+      ? `<button class="btn sm" data-req="${k}">${tr('Allow')}</button>`
+      : `<button class="btn sm" data-open="${k}">${tr('Open Settings')}</button>`;
+    return `<div class="row"><div class="label"><div class="t">${tr(title)}</div><div class="d">${tr(desc)}</div></div>
+      <span class="status ${cls}"><i></i>${tr(txt)}</span>${btn}</div>`;
   }).join('');
   $$('[data-req]', $('#permList')).forEach((b) => (b.onclick = async () => {
     await invoke('request_permission', { kind: b.dataset.req });
@@ -1050,6 +1051,11 @@ $('#openLogs').onclick = () => invoke('open_log_folder');
 $('#openAck').onclick = () => invoke('open_acknowledgements').catch(showError);
 
 // ------------------------------------------------------------------ updates
+let updState = null;
+function paintUpdText() {
+  if (!updState) return;
+  $('#updText').textContent = updState.v ? tr('Version {v} is available', { v: updState.v }) : tr('You have the latest version');
+}
 async function checkUpdates(manual) {
   if (!(await invoke('updates_enabled').catch(() => false))) return;
   $('#updRow').classList.remove('hidden');
@@ -1057,18 +1063,19 @@ async function checkUpdates(manual) {
   localStorage.lastUpdateCheck = Date.now();
   try {
     const v = await invoke('check_update');
-    if (!v) { if (manual) toast('Cuecast is up to date.'); $('#updText').textContent = 'You have the latest version'; return; }
-    $('#updText').textContent = `Version ${v} is available`;
-    const ok = await window.__TAURI__.dialog.ask(`Cuecast ${v} is available. Install it now? Cuecast will restart.`,
-      { title: 'Update available', okLabel: 'Install & Restart', cancelLabel: 'Later' });
-    if (ok) { toast('Downloading update…'); await invoke('install_update'); }
-  } catch (e) { if (manual) showError('Couldn’t check for updates: ' + e); }
+    updState = { v };
+    paintUpdText();
+    if (!v) { if (manual) toast(tr('Cuecast is up to date.')); return; }
+    const ok = await window.__TAURI__.dialog.ask(tr('Cuecast {v} is available. Install it now? Cuecast will restart.', { v }),
+      { title: tr('Update available'), okLabel: tr('Install & Restart'), cancelLabel: tr('Later') });
+    if (ok) { toast(tr('Downloading update…')); await invoke('install_update'); }
+  } catch (e) { if (manual) showError(tr('Couldn’t check for updates: ') + e); }
 }
 $('#updCheck').onclick = () => checkUpdates(true);
 
 // ------------------------------------------------------------------ recording lifecycle
 async function showDone(path) {
-  $('#donePath').textContent = path;
+  $('#donePath').textContent = I18N.ltr(path);
   $('#doneThumb').style.backgroundImage = '';
   $('#doneOverlay').classList.add('show');
   setTimeout(() => $('#doneExport').focus(), 50);
@@ -1078,7 +1085,7 @@ async function showDone(path) {
   const meta = await invoke('recording_meta', { path });
   if (meta.thumbnail) $('#doneThumb').style.backgroundImage = `url(${meta.thumbnail})`;
   const proj = (path.match(/([^/]+)\.cuecast\//) || [])[1];
-  if (meta.duration) $('#donePath').textContent = `${fmtTime(meta.duration)} · ${Math.round(meta.width)}×${Math.round(meta.height)} · ${proj || path.split('/').pop()}`;
+  if (meta.duration) $('#donePath').textContent = I18N.ltr(`${fmtTime(meta.duration)} · ${Math.round(meta.width)}×${Math.round(meta.height)}`) + ` · ${proj || path.split('/').pop()}`;
 }
 $('#doneClose').onclick = () => $('#doneOverlay').classList.remove('show');
 document.addEventListener('keydown', (e) => {
@@ -1106,7 +1113,7 @@ function exportView(which) {
 
 async function openExport(path) {
   // One export at a time in this window: replacing it would lose the running one.
-  if (exp.running) { $('#exportOverlay')?.classList.add('show'); toast('Wait for the current export to finish.'); return; }
+  if (exp.running) { $('#exportOverlay')?.classList.add('show'); toast(tr('Wait for the current export to finish.')); return; }
   let plan;
   try { plan = await invoke('export_plan', { path }); } catch (e) { showError(String(e)); return; }
   exp = { plan, path, id: 0, running: false, out: '' };
@@ -1116,11 +1123,11 @@ async function openExport(path) {
   exp.mic = Math.round((plan.mic_volume ?? 1) * 100);
   exp.sys = Math.round((plan.system_volume ?? 1) * 100);
   $('#exTitle').textContent = plan.title;
-  $('#exSub').textContent = `${fmtTime(plan.duration)} · ${Math.round(plan.width)}×${Math.round(plan.height)}` + (plan.is_project ? ' · Project' : '');
+  $('#exSub').textContent = I18N.ltr(`${fmtTime(plan.duration)} · ${Math.round(plan.width)}×${Math.round(plan.height)}`) + (plan.is_project ? ' · ' + tr('Project') : '');
   $('#exThumb').style.backgroundImage = plan.thumbnail ? `url(${plan.thumbnail})` : '';
   renderExportPresets();
   bindSeg($('#exCodec'), codec, (v) => { exp.codec = v; renderExportPresets(); });
-  const pct = (v) => (v === 0 ? 'Muted' : numFmt(0).format(v) + '%');
+  const pct = (v) => (v === 0 ? tr('Muted') : numFmt(0).format(v) + '%');
   $('#exVolumes').classList.toggle('hidden', !(plan.has_mic || plan.has_system));
   $('#exMicWrap').classList.toggle('hidden', !plan.has_mic);
   $('#exSysWrap').classList.toggle('hidden', !plan.has_system);
@@ -1140,18 +1147,18 @@ function renderExportPresets() {
   const plan = exp.plan;
   $('#exPresets').innerHTML = plan.presets.map((p) => {
     const bytes = exp.codec === 'hevc' ? p.bytes_hevc : p.bytes_h264;
-    const res = `${Math.round(p.width)}×${Math.round(p.height)}`;
+    const res = I18N.ltr(`${Math.round(p.width)}×${Math.round(p.height)}`);
     return `<button class="preset${p.key === exp.preset ? ' on' : ''}" role="radio" aria-checked="${p.key === exp.preset}" data-k="${p.key}">
-      <div class="t">${esc(p.label)}</div><span class="size">${p.key === 'original' ? '' : 'up to '}${fmtSize(bytes)}</span>
-      <div class="d">${res} · ${EXPORT_DESC[p.key] || ''}</div></button>`;
+      <div class="t">${esc(tr(p.label))}</div><span class="size">${p.key === 'original' ? fmtSize(bytes) : tr('up to {size}', { size: fmtSize(bytes) })}</span>
+      <div class="d">${res} · ${EXPORT_DESC[p.key] ? tr(EXPORT_DESC[p.key]) : ''}</div></button>`;
   }).join('');
   $$('#exPresets .preset').forEach((b) => (b.onclick = () => { exp.preset = b.dataset.k; renderExportPresets(); }));
   const original = exp.preset === 'original';
   $('#exCodecRow').classList.toggle('disabled', original);
   $$('#exCodec button').forEach((b) => (b.disabled = original));
-  $('#exCodecHint').textContent = original ? 'Kept as recorded'
+  $('#exCodecHint').textContent = tr(original ? 'Kept as recorded'
     : exp.codec === 'hevc' ? 'HEVC — about 40% smaller; plays on recent devices'
-    : 'H.264 — plays everywhere';
+    : 'H.264 — plays everywhere');
 }
 
 $('#exCancel').onclick = closeExport;
@@ -1163,14 +1170,14 @@ $('#exGo').onclick = async () => {
   let dest = null;
   try {
     dest = await window.__TAURI__.dialog.save({
-      title: 'Export video', defaultPath: plan.default_dir + '/' + name,
-      filters: [{ name: 'MPEG-4 video', extensions: ['mp4'] }],
+      title: tr('Export video'), defaultPath: plan.default_dir + '/' + name,
+      filters: [{ name: tr('MPEG-4 video'), extensions: ['mp4'] }],
     });
   } catch (e) { showError(String(e)); return; }
   if (!dest) return;
   if (!/\.(mp4|mov)$/i.test(dest)) dest += '.mp4';
   save({ export_preset: exp.preset, export_codec: exp.codec });
-  $('#exBar').style.width = '0%'; $('#exPct').textContent = ''; $('#exStatus').textContent = 'Exporting…';
+  $('#exBar').style.width = '0%'; $('#exPct').textContent = ''; $('#exStatus').textContent = tr('Exporting…');
   exportView('run');
   exp.running = true; exp.out = dest; exp.id = 0;
   try {
@@ -1196,7 +1203,7 @@ function stashEarly(kind, p) {
   earlyExport.set(p.id, e);
   return true;
 }
-$('#exStop').onclick = () => { if (exp.id) invoke('cancel_export', { id: exp.id }); $('#exStatus').textContent = 'Cancelling…'; };
+$('#exStop').onclick = () => { if (exp.id) invoke('cancel_export', { id: exp.id }); $('#exStatus').textContent = tr('Cancelling…'); };
 listen('export-progress', (e) => {
   const p = e.payload || {};
   if (stashEarly('progress', p)) return;
@@ -1216,11 +1223,11 @@ listen('export-done', (e) => {
 function onExportDone(p) {
   if (p.id !== exp.id) return;
   exp.running = false;
-  if (p.cancelled) { exportView('form'); toast('Export cancelled'); return; }
-  if (p.error) { exportView('form'); showError(p.error, 'Export failed: '); return; }
+  if (p.cancelled) { exportView('form'); toast(tr('Export cancelled')); return; }
+  if (p.error) { exportView('form'); showError(p.error, tr('Export failed: ')); return; }
   $('#exBar').style.width = '100%';
   const file = p.path.split('/').pop();
-  $('#exDoneMsg').textContent = `Exported “${file}”.`;
+  $('#exDoneMsg').textContent = tr('Exported “{file}”.', { file });
   $('#exOpen').onclick = () => invoke('open_export', { path: p.path, reveal: false });
   $('#exReveal').onclick = () => invoke('open_export', { path: p.path, reveal: true });
   exportView('done');
@@ -1235,11 +1242,11 @@ listen('recording-state', (e) => {
   if (p.state !== 'idle') { stopMeter(); stopListening(); } else setTimeout(() => startMeter(false), 300);
   $('#procOverlay').classList.toggle('show', p.state === 'processing');
   if (p.state === 'idle') {
-    if (p.error) showError(p.error, reachedRecording && !p.finished ? 'Recording stopped: ' : '');
+    if (p.error) showError(p.error, reachedRecording && !p.finished ? tr('Recording stopped: ') : '');
     if (p.warning) showError(p.warning);
     if (p.finished) { if (!courseFinish(p.path)) showDone(p.path); }
-    else if (p.discarded) toast('Recording discarded');
-    else if (p.cancelled) toast('Recording cancelled');
+    else if (p.discarded) toast(tr('Recording discarded'));
+    else if (p.cancelled) toast(tr('Recording cancelled'));
     reachedRecording = false;
     loadLibrary();
   }
@@ -1283,12 +1290,13 @@ let scListening = null; // { action, button }
 
 /** "⌘⇧9" → <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>9</kbd> */
 function keysHtml(label) {
-  if (!label) return '<span class="off">Off</span>';
+  if (!label) return `<span class="off">${tr('Off|shortcut')}</span>`;
   const parts = [];
   let rest = label;
   while (rest && '⌃⌥⇧⌘'.includes(rest[0])) { parts.push(rest[0]); rest = rest.slice(1); }
   if (rest) parts.push(rest);
-  return parts.map((p) => `<kbd>${escapeHtml(p)}</kbd>`).join(' ');
+  const html = parts.map((p) => `<kbd>${escapeHtml(p)}</kbd>`).join(' ');
+  return I18N.lang === 'ar' ? `<bdi dir="ltr">${html}</bdi>` : html;
 }
 function escapeHtml(t) { return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
@@ -1300,7 +1308,7 @@ function renderShortcuts(list) {
       row.classList.toggle('custom', !sc.is_default);
       const btn = $('.sc-key', row);
       if (!(scListening && scListening.button === btn)) btn.innerHTML = keysHtml(sc.label);
-      $('.sc-reset', row).title = `Restore default (${sc.default_label})`;
+      $('.sc-reset', row).title = tr('Restore default ({keys})', { keys: I18N.ltr(sc.default_label) });
     }
     const hint = $(`[data-sc-hint="${sc.action}"]`);
     if (hint) {
@@ -1309,7 +1317,7 @@ function renderShortcuts(list) {
     }
     if (sc.action === 'record') {
       const kb = $('#recordKb');
-      kb.textContent = sc.label;
+      kb.textContent = I18N.ltr(sc.label);
       kb.classList.toggle('hidden', !sc.label);
     }
   }
@@ -1332,11 +1340,11 @@ function stopListening(restore = true) {
 }
 
 function startListening(action, button) {
-  if (state !== 'idle') { scMessage('Shortcuts can be changed when you’re not recording.'); return; }
+  if (state !== 'idle') { scMessage(tr('Shortcuts can be changed when you’re not recording.')); return; }
   stopListening();
   scListening = { action, button };
   button.classList.add('listening');
-  button.innerHTML = 'Type shortcut<span class="hint">esc cancels · ⌫ turns off</span>';
+  button.innerHTML = `${tr('Type shortcut')}<span class="hint">${tr('esc cancels · ⌫ turns off')}</span>`;
   scMessage('');
   // Release the current shortcuts so pressing them is captured here instead.
   invoke('suspend_shortcuts', { on: true });
@@ -1348,11 +1356,11 @@ async function applyShortcut(action, accel) {
     stopListening(false);
     renderShortcuts(list);
     const sc = list.find((x) => x.action === action);
-    scMessage(sc.label ? `Saved: ${sc.label}` : 'Shortcut turned off.', true);
+    scMessage(sc.label ? tr('Saved: {keys}', { keys: I18N.ltr(sc.label) }) : tr('Shortcut turned off.'), true);
   } catch (err) {
     // Stay in listening mode so another combination can be tried.
     scMessage(String(err));
-    if (scListening && scListening.action === action) scListening.button.innerHTML = 'Try another<span class="hint">esc cancels</span>';
+    if (scListening && scListening.action === action) scListening.button.innerHTML = `${tr('Try another')}<span class="hint">${tr('esc cancels')}</span>`;
   }
 }
 
@@ -1366,7 +1374,7 @@ window.addEventListener('keydown', (e) => {
   const mods = ['Ctrl', 'Alt', 'Shift', 'Cmd'].filter((m) => ({ Ctrl: e.ctrlKey, Alt: e.altKey, Shift: e.shiftKey, Cmd: e.metaKey })[m]);
   if (MODIFIER_CODES.has(e.code)) {
     // Show the modifiers held so far.
-    scListening.button.innerHTML = mods.length ? keysHtml(mods.map((m) => SC_SYMBOLS[m]).join('')) + ' <span class="hint">…</span>' : 'Type shortcut<span class="hint">esc cancels · ⌫ turns off</span>';
+    scListening.button.innerHTML = mods.length ? keysHtml(mods.map((m) => SC_SYMBOLS[m]).join('')) + ' <span class="hint">…</span>' : `${tr('Type shortcut')}<span class="hint">${tr('esc cancels · ⌫ turns off')}</span>`;
     return;
   }
   if (!mods.length && e.code === 'Escape') { stopListening(); scMessage(''); return; }
@@ -1390,9 +1398,43 @@ document.addEventListener('click', (e) => {
 });
 listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
 
+// ------------------------------------------------------------------ language
+let booted = false;
+let langDirty = false;
+function repaintLanguage() {
+  const page = $('.nav-item.active')?.dataset.page || 'record';
+  $('#pageTitle').textContent = PAGE_TITLES[page] ? tr(PAGE_TITLES[page]) : 'Cuecast';
+  if (page === 'settings') renderSettings();
+  renderRecordPanel();
+  renderPrompterControls();
+  renderQuality();
+  renderDisplays();
+  renderWindows();
+  renderArea();
+  renderMics(false);
+  renderCameraOptions(false);
+  renderVolumes();
+  renderSummary();
+  renderShortcuts();
+  paintPrompterButtons();
+  updateWordStats();
+  if (!scListening) scMessage('');
+  if (meter.stream) $('#micTest').textContent = tr('Stop');
+  else startMeter(false);
+  if (exp.plan && $('#exportOverlay').classList.contains('show')) renderExportPresets();
+  paintUpdText();
+  loadLibrary();
+}
+I18N.onChange(() => {
+  if (booted) repaintLanguage();
+  else langDirty = true;
+});
+
 // ------------------------------------------------------------------ boot
 (async function boot() {
   hydrateIcons();
+  await I18N.ready;
+  langDirty = false;
   S = await invoke('get_settings');
   invoke('get_shortcuts').then(renderShortcuts);
   renderRecordPanel();
@@ -1406,6 +1448,8 @@ listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
   if (perms.screen) await loadSources();
   else { renderDisplays(); renderSummary(); }
   loadLibrary();
+  booted = true;
+  if (langDirty) repaintLanguage();
   const openProject = (m) => {
     if (!m) return;
     invoke('take_pending_open'); // handled now

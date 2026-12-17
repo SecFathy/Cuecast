@@ -23,10 +23,12 @@ listen('youtube-progress', (e) => {
   $('.pct', row).textContent = pc;
 });
 const YT_PRIVACY = { private: 'Private', unlisted: 'Unlisted', public: 'Public' };
+const ytPrivacy = (p) => (YT_PRIVACY[p] ? tr(YT_PRIVACY[p]) : '');
 listen('youtube-uploaded', (e) => {
   const { title, asked, privacy } = e.payload;
-  if (asked !== privacy) showError(`“${title}” is on YouTube, but YouTube made it ${YT_PRIVACY[privacy].toLowerCase()}. Change it in YouTube Studio.`);
-  else toast(`“${title}” is on YouTube (${YT_PRIVACY[privacy].toLowerCase()})`);
+  const p = ytPrivacy(privacy).toLowerCase();
+  if (asked !== privacy) showError(tr('“{title}” is on YouTube, but YouTube made it {privacy}. Change it in YouTube Studio.', { title, privacy: p }));
+  else toast(tr('“{title}” is on YouTube ({privacy})', { title, privacy: p }));
 });
 
 // ------------------------------------------------------------------ uploads, in the Library
@@ -41,14 +43,14 @@ function renderUploads() {
     const pc = Math.round((ytProgress.get(v.id) || 0) * 100) + '%';
     const where = v.channel ? ` · ${esc(v.channel)}` : '';
     const sub = v.status === 'failed' ? `<span class="bad">${esc(v.error)}</span>`
-      : v.status === 'done' ? `On YouTube · ${YT_PRIVACY[v.privacy] || ''}${where}`
-      : `${YT_STATUS[v.status]}${moving ? ` <span class="pct">${pc}</span>` : ''}${where}`;
+      : v.status === 'done' ? `${esc(tr('On YouTube · {privacy}', { privacy: ytPrivacy(v.privacy) }))}${where}`
+      : `${tr(YT_STATUS[v.status])}${moving ? ` <span class="pct">${pc}</span>` : ''}${where}`;
     return `<div class="lesson" data-id="${v.id}">
       <span class="num ${v.status}">${icon(v.status === 'done' ? 'check' : v.status === 'failed' ? 'alert' : 'youtube')}</span>
       <div class="label"><div class="t" dir="auto">${esc(v.title)}</div><div class="d">${sub}</div>${moving ? `<div class="ex-progress"><div style="width:${pc}"></div></div>` : ''}</div>
-      ${v.status === 'done' ? btn('open', 'external', 'Watch on YouTube', 'Watch') + btn('edit', 'edit', 'Edit in YouTube Studio') : ''}
-      ${v.status === 'failed' ? btn('retry', 'refresh', 'Try again', 'Retry') : ''}
-      ${busy ? btn('cancel', 'close', 'Cancel', 'Cancel') : btn('dismiss', 'x', 'Remove from this list')}
+      ${v.status === 'done' ? btn('open', 'external', tr('Watch on YouTube'), tr('Watch')) + btn('edit', 'edit', tr('Edit in YouTube Studio')) : ''}
+      ${v.status === 'failed' ? btn('retry', 'refresh', tr('Try again'), tr('Retry')) : ''}
+      ${busy ? btn('cancel', 'close', tr('Cancel'), tr('Cancel')) : btn('dismiss', 'x', tr('Remove from this list'))}
     </div>`;
   }).join('');
   $$('#ytRows [data-act]').forEach((b) => (b.onclick = async () => {
@@ -66,15 +68,15 @@ function paintChannels() {
   const sel = $('#ytChannel');
   const want = sel.value || S.youtube_channel;
   const list = yt.channels;
-  sel.innerHTML = list.length ? list.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${c.handle ? ` (${esc(c.handle)})` : ''}</option>`).join('') : '<option value="">No channel yet</option>';
+  sel.innerHTML = list.length ? list.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${c.handle ? ` (${esc(c.handle)})` : ''}</option>`).join('') : `<option value="">${tr('No channel yet')}</option>`;
   if (list.some((c) => c.id === want)) sel.value = want;
   const c = list.find((x) => x.id === sel.value);
   sel.disabled = !list.length || ytAdding;
-  $('#ytAdd').textContent = ytAdding ? 'Cancel' : !list.length ? 'Sign in with Google' : c?.expired ? 'Sign in again' : 'Add channel…';
+  $('#ytAdd').textContent = tr(ytAdding ? 'Cancel' : !list.length ? 'Sign in with Google' : c?.expired ? 'Sign in again' : 'Add channel…');
   $('#ytRemove').classList.toggle('hidden', !c || ytAdding);
-  $('#ytHint').textContent = ytAdding ? 'Continue in your browser. If you have several channels, Google asks which one to use.'
+  $('#ytHint').textContent = tr(ytAdding ? 'Continue in your browser. If you have several channels, Google asks which one to use.'
     : !yt.configured ? 'Google needs a one-time setup first.'
-    : c?.expired ? 'The sign-in for this channel has expired.' : '';
+    : c?.expired ? 'The sign-in for this channel has expired.' : '');
   $('#ytGo').disabled = ytAdding || !c || c.expired;
 }
 $('#ytChannel').onchange = () => paintChannels();
@@ -92,7 +94,7 @@ $('#ytAdd').onclick = async () => {
 };
 $('#ytRemove').onclick = async () => {
   const c = yt.channels.find((x) => x.id === $('#ytChannel').value);
-  if (!c || !(await courseAsk(`Remove “${c.title}” from Cuecast? Uploads to it stop. Videos already on YouTube stay there.`, 'Remove'))) return;
+  if (!c || !(await courseAsk(tr('Remove “{title}” from Cuecast? Uploads to it stop. Videos already on YouTube stay there.', { title: c.title }), tr('Remove')))) return;
   try { await invoke('youtube_remove_channel', { id: c.id }); } catch (e) { showError(String(e)); }
 };
 
@@ -121,7 +123,7 @@ $('#exYoutube').onclick = () => {
   $('#ytKids').value = '';
   $('#ytError').textContent = '';
   const label = exp.plan.presets.find((p) => p.key === exp.preset)?.label || '';
-  $('#ytNote').textContent = `Quality: ${label}. You can keep using Cuecast while it uploads; follow it in the Library.`;
+  $('#ytNote').textContent = tr('Quality: {label}. You can keep using Cuecast while it uploads; follow it in the Library.', { label: tr(label) });
   paintCounts();
   paintChannels();
   exportView('yt');
@@ -130,7 +132,7 @@ $('#exYoutube').onclick = () => {
 $('#ytBack').onclick = () => exportView('form');
 $('#ytGo').onclick = async () => {
   const kids = $('#ytKids').value;
-  if (!kids) { $('#ytError').textContent = 'YouTube requires you to say whether the video is made for kids.'; $('#ytKids').focus(); return; }
+  if (!kids) { $('#ytError').textContent = tr('YouTube requires you to say whether the video is made for kids.'); $('#ytKids').focus(); return; }
   const { plan, path } = exp;
   const channel = $('#ytChannel').value;
   $('#ytGo').disabled = true;
@@ -150,4 +152,5 @@ $('#ytGo').onclick = async () => {
   paintChannels();
 };
 
+I18N.onChange(() => { renderUploads(); paintChannels(); });
 loadYoutube().catch((e) => console.warn(e));

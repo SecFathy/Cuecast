@@ -218,9 +218,9 @@
         <div class="editor-wrap">
           <textarea class="editor" id="tpText" dir="auto" aria-label="Teleprompter script" spellcheck="true" placeholder="Paste or write your script here…"></textarea>
           <div class="editor-foot">
-            <span><b id="tpWords">0</b> words</span>
-            <span>≈ <b id="tpTime">0:00</b> speaking time</span>
-            <span class="tip" style="margin-left:auto">Tip: wrap words in **stars** to highlight them. Blank lines add natural pauses.</span>
+            <span id="tpWords"></span>
+            <span id="tpTime"></span>
+            <span class="tip" style="margin-inline-start:auto">Tip: wrap words in **stars** to highlight them. Blank lines add natural pauses.</span>
           </div>
         </div>
         <div>
@@ -293,6 +293,14 @@
           <div class="row">
             <div class="label"><div class="t">Show in Dock</div><div class="d" id="showDockHint">Cuecast’s icon in the Dock</div></div>
             <label class="switch"><input type="checkbox" id="showDock" aria-label="Show in Dock" /><span></span></label>
+          </div>
+        </div>
+
+        <div class="section-title">Language</div>
+        <div class="card">
+          <div class="row">
+            <div class="label"><div class="t">App language</div><div class="d">System follows your Mac’s language</div></div>
+            <div class="seg" id="langSeg"><button data-v="system">System</button><button data-v="en" lang="en">English</button><button data-v="ar" lang="ar">العربية</button></div>
           </div>
         </div>
 
@@ -538,6 +546,7 @@
 
 <div class="toast-host" id="toasts" role="status" aria-live="polite"></div>
 
+<script src="i18n.js"></script>
 <script src="icons.js"></script>
 <script src="app.js"></script>
 <script src="courses.js"></script>

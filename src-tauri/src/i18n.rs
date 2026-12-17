@@ -1,0 +1,126 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ARABIC: AtomicBool = AtomicBool::new(false);
+
+pub fn is_arabic() -> bool {
+    ARABIC.load(Ordering::Relaxed)
+}
+
+pub fn code() -> &'static str {
+    if is_arabic() {
+        "ar"
+    } else {
+        "en"
+    }
+}
+
+pub fn apply(pref: &str) -> bool {
+    let ar = resolve(pref, &system_languages());
+    ARABIC.swap(ar, Ordering::Relaxed) != ar
+}
+
+fn primary(tag: &str) -> String {
+    tag.split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn resolve<S: AsRef<str>>(pref: &str, system: &[S]) -> bool {
+    match pref {
+        "ar" => true,
+        "en" => false,
+        _ => system
+            .iter()
+            .map(|t| primary(t.as_ref()))
+            .find(|p| p == "ar" || p == "en")
+            .is_some_and(|p| p == "ar"),
+    }
+}
+
+fn system_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub fn ltr(s: &str) -> String {
+    if is_arabic() {
+        format!("\u{2066}{s}\u{2069}")
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn tr(en: &'static str) -> &'static str {
+    if !is_arabic() {
+        return en;
+    }
+    arabic(en).unwrap_or(en)
+}
+
+fn arabic(en: &str) -> Option<&'static str> {
+    Some(match en {
+        "Start Recording" => "بدء التسجيل",
+        "Stop Recording" => "إيقاف التسجيل",
+        "Pause Recording" => "إيقاف التسجيل مؤقتًا",
+        "Resume Recording" => "استئناف التسجيل",
+        "Show / Hide Teleprompter" => "إظهار/إخفاء الملقّن",
+        "Open Cuecast" => "فتح Cuecast",
+        "Open Recordings Folder" => "فتح مجلد التسجيلات",
+        "Quit Cuecast" => "إنهاء Cuecast",
+        "Open at Login" => "الفتح عند تسجيل الدخول",
+        "Open at Login (Needs Approval)" => "الفتح عند تسجيل الدخول (يحتاج إلى موافقة)",
+        "Cuecast — recording" => "Cuecast — جارٍ التسجيل",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_choice_wins_over_system() {
+        assert!(resolve("ar", &["en-US"]));
+        assert!(!resolve("en", &["ar-EG"]));
+    }
+
+    #[test]
+    fn system_follows_first_supported_preferred_language() {
+        assert!(resolve("system", &["ar-EG"]));
+        assert!(resolve("system", &["AR"]));
+        assert!(resolve("system", &["ar_SA"]));
+        assert!(resolve("system", &["fr-FR", "ar-EG", "en-US"]));
+        assert!(!resolve("system", &["fr-FR", "en-US", "ar-EG"]));
+        assert!(!resolve("system", &["en-GB"]));
+        assert!(!resolve::<&str>("system", &[]));
+    }
+
+    #[test]
+    fn system_ignores_other_languages_starting_with_ar() {
+        for tag in ["arn-CL", "arc", "arg", "arw"] {
+            assert!(!resolve("system", &[tag]), "{tag}");
+        }
+    }
+
+    #[test]
+    fn every_tray_string_has_arabic() {
+        for s in [
+            "Start Recording",
+            "Stop Recording",
+            "Pause Recording",
+            "Resume Recording",
+            "Show / Hide Teleprompter",
+            "Open Cuecast",
+            "Open Recordings Folder",
+            "Quit Cuecast",
+            "Open at Login",
+            "Open at Login (Needs Approval)",
+            "Cuecast — recording",
+        ] {
+            assert!(arabic(s).is_some(), "{s}");
+        }
+    }
+}
