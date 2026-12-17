@@ -18,7 +18,7 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 ![Universal](https://img.shields.io/badge/Apple_Silicon_%2B_Intel-universal-9b5cf6?style=for-the-badge)
 ![MIT license](https://img.shields.io/badge/License-MIT-22b455?style=for-the-badge)
 
-[Features](#features) · [Get started](#get-started) · [Course mode](#course-mode) · [AI apps](#control-it-from-claude-codex-or-opencode) · [Export speed](#export-speed) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Build & release](#build--release)
+[Features](#features) · [Install](#install) · [Course mode](#course-mode) · [AI apps](#control-it-from-claude-codex-or-opencode) · [Export speed](#export-speed) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Build & release](#build--release) · [Contributing](#contributing) · [Contributors](#contributors)
 
 </div>
 
@@ -33,6 +33,7 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 | **Hard to lose a recording** | Long recordings are written in 5-minute chunks. After a crash or power loss, Cuecast recovers what was saved, so you lose at most the last chunk. |
 | **Built for courses** | Record a lesson, name it, and it's exported into its course, and uploaded to Google Drive if you want. |
 | **Works with your AI app** | Claude, Codex or OpenCode can record, write the script, export and publish for you. |
+| **In English or Arabic** | The whole app, including the recording bar, teleprompter and menu bar, with a right-to-left layout in Arabic. |
 
 ## Features
 
@@ -190,7 +191,7 @@ To build the client in instead, set `CUECAST_GOOGLE_CLIENT_ID` and `CUECAST_GOOG
 
 ### Install
 
-**Download:** open the [latest release](https://github.com/SecFathy/Cuecast/releases/latest), download the `.dmg`, open it and drag Cuecast into Applications. Cuecast needs macOS 15 Sequoia or later. Release builds aren't notarized yet, so macOS blocks Cuecast the first time: try to open it once, then open System Settings → Privacy & Security and click **Open Anyway** next to Cuecast.
+**Download:** when a release is published, open the [latest release](https://github.com/SecFathy/Cuecast/releases/latest), download the `.dmg`, open it and drag Cuecast into Applications. Until then, use the install script below. Cuecast needs macOS 15 Sequoia or later. Release builds aren't notarized yet, so macOS blocks Cuecast the first time: try to open it once, then open System Settings → Privacy & Security and click **Open Anyway** next to Cuecast.
 
 **Or build and install it in one step** (macOS 15 Sequoia or later). The script installs the Rust toolchain and the Tauri CLI if they're missing, updates Rust if it's too old, builds Cuecast and puts it in /Applications (or in ~/Applications if /Applications isn't writable):
 
@@ -214,6 +215,12 @@ git clone https://github.com/SecFathy/Cuecast.git
 cd Cuecast/src-tauri
 cargo tauri dev
 ```
+
+### After installing
+
+- **Open at login:** turn it on in **Settings → General**, or from the menu bar icon. Cuecast then opens hidden in the menu bar each time you log in.
+- **Menu bar or Dock:** choose where Cuecast's icon appears in **Settings → General**. One of them always stays on.
+- **Language:** **Settings → Language** follows your Mac, or picks English or العربية. It changes right away, without restarting.
 
 ### First recording
 
@@ -266,6 +273,9 @@ flowchart LR
 | Window follow | when the window stops moving, the next chunk is aimed at its new frame (ScreenCaptureKit ends a recording output if a live stream is reconfigured) |
 | Desktop icons | Finder's `CreateDesktop` preference, restored on stop, on quit and on the next launch after a crash |
 | AI apps (MCP) | `cuecast --mcp` speaks MCP over stdin/stdout and forwards tool calls to the running app through a Unix socket (mode 0600, peer uid checked) that exists only while the setting is on. Recording starts through the main window, so the usual checks, countdown and recording bar apply |
+| Open at login | `SMAppService.mainApp`, so Cuecast is listed in System Settings → General → Login Items. A login launch is recognised from the launch Apple event (`keyAELaunchedAsLogInItem`): the window stays hidden and the camera, mic meter and thumbnails wait until it's first shown |
+| Menu bar and Dock | the tray icon's visibility and the app's activation policy (`Regular` or `Accessory`), applied at launch and when the setting changes |
+| Languages | `ui/i18n.js` translates the windows from an English-to-Arabic dictionary and sets `dir="rtl"`; CSS uses logical properties so one stylesheet serves both directions. Menu bar items come from `i18n.rs`. "System" uses the first supported language in `NSLocale.preferredLanguages` |
 | Google Drive and YouTube | OAuth in the browser with PKCE and a loopback redirect; Drive is limited to `drive.file`, YouTube to `youtube.upload` and `youtube.readonly`; the `openid` scope only identifies the Google account, so signing out withdraws Google's permission once no other sign-in uses that account; resumable uploads, one at a time, sent only to Google's own upload hosts; refresh tokens are stored in the Keychain |
 
 </details>
@@ -287,11 +297,15 @@ src-tauri/src/
   youtube.rs    publishing to YouTube
   google.rs     shared Google sign-in and resumable uploads
   mcp.rs        MCP server for Claude, Codex and OpenCode
+  login.rs      Open at Login (SMAppService) and login-launch detection
+  i18n.rs       language choice and menu bar translations
   shortcuts.rs  global keyboard shortcuts
   native.rs     AppKit window helpers: overlay levels, capture exclusion
   desktop.rs    hide and restore desktop icons
 ui/             main window, camera, teleprompter, recording bar, area, countdown
-scripts/        release, license and benchmark tools
+  i18n.js       translations and right-to-left layout
+scripts/        install, release, license and benchmark tools
+.github/        CI checks, and the release workflow that builds the DMG
 ```
 
 </details>
@@ -306,6 +320,8 @@ cargo test
 ```
 
 The app and DMG are written to `target/universal-apple-darwin/release/bundle/`.
+
+**GitHub releases:** push a tag that matches the version in `src-tauri/tauri.conf.json`, such as `v1.0.0`. The release workflow builds a universal DMG and attaches it to the release; tags with a `-`, such as `v1.1.0-beta.1`, become pre-releases. It can also be run by hand for an existing tag. These builds are ad-hoc signed; signed and notarized builds still come from `scripts/release.sh`.
 
 <details>
 <summary><b>Releasing to other Macs</b></summary>
@@ -353,8 +369,39 @@ never share it. Without it you can't ship updates to existing installs.
 | Screen recording is allowed but doesn't start | Quit and reopen Cuecast after allowing it |
 | Permissions are asked for again after an update | Expected with the default signing. A Developer ID build avoids it |
 | Desktop icons are still hidden | Reopen Cuecast, or run `defaults delete com.apple.finder CreateDesktop; killall Finder` |
+| Cuecast doesn't open at login | **Settings → General** may say it needs approval: press **Open Login Items** and allow Cuecast. It must run from the Applications folder |
+| Cuecast's icon is gone | It may be hidden from the menu bar or the Dock in **Settings → General**. Open Cuecast from Spotlight to change it |
 | An AI app can't see Cuecast | Turn on **Settings → AI apps**, then start a new session in the AI app. Cuecast opens itself if it isn't running |
 | Anything else | **Settings → Support → Show Logs**, or open `~/Library/Logs/app.cuecast.recorder/Cuecast.log` |
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a pull request, run the same checks as CI:
+
+```bash
+cd src-tauri
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+New interface text needs an Arabic entry in `ui/i18n.js`; text built in JavaScript goes through `tr()`. Record what changed under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+
+## Contributors
+
+Thanks to everyone who helped build Cuecast.
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="160">
+      <a href="https://github.com/obadasemary">
+        <img src="https://avatars.githubusercontent.com/u/7041989?v=4&s=100" width="80" height="80" alt="Abdelrahman Mohamed"><br>
+        <b>Abdelrahman Mohamed</b>
+      </a><br>
+      <sub>Arabic translation · Open at Login · Installer</sub>
+    </td>
+  </tr>
+</table>
 
 ## License
 
