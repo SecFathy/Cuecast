@@ -594,9 +594,7 @@ pub fn is_recording() -> bool {
 }
 
 pub fn is_paused() -> bool {
-    SESSION
-        .lock()
-        .unwrap()
+    lock(&SESSION)
         .as_ref()
         .map(|s| s.0.output.is_none())
         .unwrap_or(false)
@@ -996,11 +994,22 @@ pub fn rotate() -> Result<(), String> {
         // Attach the new chunk's output, then start its stream (the old one keeps recording).
         let new = {
             let mut guard = lock(&SESSION);
-            let s = &mut guard.as_mut().ok_or("Not recording")?.0;
-            add_segment_to(s, &new_stream)?;
-            // The old chunk stays "current" (for the timer) until the switch below.
-
-            s.output.replace(old.clone()).ok_or("no output")?
+            let attached = (|| -> Result<_, String> {
+                let s = &mut guard.as_mut().ok_or("Not recording")?.0;
+                add_segment_to(s, &new_stream)?;
+                // The old chunk stays "current" (for the timer) until the switch below.
+                s.output
+                    .replace(old.clone())
+                    .ok_or_else(|| "no output".to_string())
+            })();
+            match attached {
+                Ok(n) => n,
+                Err(e) => {
+                    drop(guard);
+                    abandon_stream(new_stream);
+                    return Err(e);
+                }
+            }
         };
 
         if let Err((_, e)) = start_stream(&new_stream) {
@@ -1030,7 +1039,15 @@ pub fn rotate() -> Result<(), String> {
         *lock(&SEGMENT_DONE) = Some((addr(&old), tx));
         {
             let mut guard = lock(&SESSION);
-            let s = &mut guard.as_mut().ok_or("Not recording")?.0;
+            let Some(session) = guard.as_mut() else {
+                // The recording ended during the overlap: stop the new stream too,
+                // or it would keep capturing until Cuecast quits.
+                drop(guard);
+                *lock(&SEGMENT_DONE) = None;
+                abandon_stream(new_stream);
+                return Err("Not recording".into());
+            };
+            let s = &mut session.0;
             // Where the new chunk begins on the old chunk's timeline (refined from
             // the shared audio when joining; recordedDuration is too coarse for this).
             let cut = match (started_at(&old), started_at(&new)) {
@@ -1146,6 +1163,8 @@ pub fn start(
     path: &Path,
     camera_window_id: Option<u32>,
 ) -> Result<Option<String>, String> {
+    // A rotation that failed in an earlier recording may work in this one.
+    ROTATION_UNSUPPORTED.store(false, Ordering::SeqCst);
     if is_recording() {
         return Err("A recording is already in progress".into());
     }

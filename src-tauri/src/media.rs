@@ -1226,7 +1226,25 @@ pub fn keep_parts(segments: &[PathBuf], out: &Path) {
         let dest = if n == 1 {
             out.to_path_buf()
         } else {
-            out.with_file_name(format!("{stem} (part {n}).{ext}"))
+            // Inside a project only its main video shows in the Library, so the
+            // other parts go next to the project, where the user can find them.
+            match crate::project::dir_of(out).filter(|d| out.parent() == Some(d.as_path())) {
+                Some(dir) => {
+                    let title = dir
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| stem.clone());
+                    let base = dir.parent().unwrap_or(&dir);
+                    let mut d = base.join(format!("{title} (part {n}).{ext}"));
+                    let mut k = 2;
+                    while d.exists() {
+                        d = base.join(format!("{title} (part {n}) {k}.{ext}"));
+                        k += 1;
+                    }
+                    d
+                }
+                None => out.with_file_name(format!("{stem} (part {n}).{ext}")),
+            }
         };
         if std::fs::rename(p, &dest).is_ok() {
             make_visible(&dest);

@@ -96,11 +96,13 @@ $('#ytRemove').onclick = async () => {
   try { await invoke('youtube_remove_channel', { id: c.id }); } catch (e) { showError(String(e)); }
 };
 
-// YouTube counts characters, not the pairs JavaScript uses for emoji.
+// YouTube counts title characters (not the pairs JavaScript uses for emoji),
+// and description bytes, where Arabic letters take two and emoji four.
 const ytLength = (s) => [...s.trim()].length;
+const ytBytes = (s) => new TextEncoder().encode(s.trim()).length;
 function paintCounts() {
-  for (const [id, max] of [['ytTitle', 100], ['ytDesc', 5000]]) {
-    const n = ytLength($('#' + id).value);
+  for (const [id, max, count] of [['ytTitle', 100, ytLength], ['ytDesc', 5000, ytBytes]]) {
+    const n = count($('#' + id).value);
     const el = $(`#${id}Count`);
     el.textContent = `${numFmt(0).format(n)} / ${numFmt(0).format(max)}`;
     el.classList.toggle('over', n > max);

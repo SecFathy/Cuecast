@@ -47,6 +47,8 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         .mode(0o600)
         .open(&tmp)?;
     f.write_all(text.as_bytes())?;
+    // On disk before it replaces the old file, so a power cut can't leave it empty.
+    f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
 }
@@ -281,7 +283,10 @@ pub fn access_token(account: &str, fresh: bool) -> Result<String, Fail> {
         }
     }
     let c = client().map_err(Fail::Final)?;
-    let refresh = load_secret(account).ok_or(Fail::SignIn)?;
+    let refresh = load_secret(account).ok_or_else(|| {
+        mark_expired(account);
+        Fail::SignIn
+    })?;
     let mut f = vec![
         ("client_id", c.id.as_str()),
         ("grant_type", "refresh_token"),
@@ -584,9 +589,12 @@ pub fn sign_in(
     scopes: &[&str],
     account_hint: &str,
     extra: &[(&str, &str)],
+    others: &[String],
     cancel: &AtomicBool,
 ) -> Result<SignIn, String> {
     let c = client()?;
+    // "openid" only adds Google's id for the account, to know which sign-ins share one.
+    let scopes: Vec<&str> = scopes.iter().copied().chain(["openid"]).collect();
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Couldn’t wait for the browser: {e}"))?;
     let redirect = format!(
@@ -650,8 +658,11 @@ pub fn sign_in(
     if v["scope"].as_str().is_some_and(|got| {
         scopes
             .iter()
+            .filter(|want| **want != "openid")
             .any(|want| !got.split(' ').any(|x| x == *want))
     }) {
+        // Not kept, so give the permission back unless another sign-in needs it.
+        discard(&v, others);
         return Err("Some permissions weren’t allowed. Sign in again and allow everything Cuecast asks for.".into());
     }
     let picked = answer
@@ -675,23 +686,106 @@ pub fn remember(account: &str, s: &SignIn) -> Result<(), String> {
     }
     remember_access(account, &s.answer);
     lock(&EXPIRED).retain(|a| a != account);
+    if let Some(sub) = google_id(&s.answer) {
+        let mut ids = load_ids();
+        ids.insert(account.to_string(), sub);
+        save_ids(&ids);
+    }
     Ok(())
 }
 
-/// Forgets a sign-in. With `revoke`, Google withdraws the permission too. That
-/// ends everything this Google account allowed Cuecast, Drive and YouTube alike,
-/// so it's only for the last sign-in.
-pub fn forget(account: &str, revoke: bool) {
+/// Google's id for the account a sign-in belongs to, from its id_token.
+fn google_id(answer: &Value) -> Option<String> {
+    let payload = answer["id_token"].as_str()?.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    v["sub"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// Which Google account each kept sign-in belongs to (sign-ins from before this
+/// was recorded aren't listed).
+fn ids_path() -> Option<PathBuf> {
+    DIR.get().map(|d| d.join("google-accounts.json"))
+}
+fn load_ids() -> HashMap<String, String> {
+    ids_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+fn save_ids(ids: &HashMap<String, String>) {
+    if let (Some(p), Ok(text)) = (ids_path(), serde_json::to_string(ids)) {
+        let _ = write_private(&p, &text);
+    }
+}
+
+/// Whether withdrawing the permission of Google account `id` could end one of
+/// the `others` sign-ins: it ends everything that account allowed Cuecast.
+fn shared(id: Option<&str>, others: &[String]) -> bool {
+    if others.is_empty() {
+        return false;
+    }
+    let Some(id) = id else {
+        return true;
+    };
+    let ids = load_ids();
+    // A sign-in whose account isn't known might be the same one.
+    others.iter().any(|o| ids.get(o).is_none_or(|x| x == id))
+}
+
+/// Gives back the permission of a sign-in that isn't kept, unless another sign-in needs it.
+pub fn discard(answer: &Value, others: &[String]) {
+    if let Some(t) = answer["refresh_token"].as_str() {
+        if !shared(google_id(answer).as_deref(), others) {
+            if let Err(e) = post_form(&revoke_url(), &[("token", t)]) {
+                log::warn!("google: couldn't give back an unused sign-in: {e}");
+            }
+        }
+    }
+}
+
+/// The token answer of a sign-in, for `discard`.
+impl SignIn {
+    pub fn answer(&self) -> &Value {
+        &self.answer
+    }
+}
+
+/// Forgets a sign-in. Google withdraws the permission too, unless one of the
+/// `others` sign-ins may belong to the same Google account: withdrawing ends
+/// everything that account allowed Cuecast, Drive and YouTube alike.
+pub fn forget(account: &str, others: &[String]) {
+    let mut ids = load_ids();
+    let id = ids.remove(account);
+    let revoke = !shared(id.as_deref(), others);
     if let Some(t) = load_secret(account).filter(|_| revoke) {
         if let Err(e) = post_form(&revoke_url(), &[("token", &t)]) {
             log::warn!("google sign-out: {e}");
         }
     }
+    save_ids(&ids);
     delete_secret(account);
     if let Some(m) = lock(&ACCESS).as_mut() {
         m.remove(account);
     }
     lock(&EXPIRED).retain(|a| a != account);
+}
+
+/// Upload addresses must be Google's before the sign-in is sent to them.
+fn trusted_session(url: &str) -> bool {
+    if cfg!(debug_assertions) {
+        return true; // test runs use a stand-in server
+    }
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.host_str()
+                .is_some_and(|h| h == "googleapis.com" || h.ends_with(".googleapis.com"))
+    })
 }
 
 /// Starts an upload: gives the address the video is sent to.
@@ -714,15 +808,29 @@ pub fn new_session(
         .send()
         .map_err(|_| Step::Fail(Fail::Temporary(OFFLINE.into())))?;
     match r.status().as_u16() {
-        200 => r
+        200 => match r
             .headers()
             .get("Location")
             .and_then(|h| h.to_str().ok())
             .map(String::from)
-            .ok_or(Step::Fail(Fail::Temporary(
+        {
+            Some(u) if trusted_session(&u) => Ok(u),
+            Some(_) => Err(Step::Fail(Fail::Final(
+                "Google sent an unexpected upload address, so Cuecast stopped.".into(),
+            ))),
+            None => Err(Step::Fail(Fail::Temporary(
                 "Google’s answer couldn’t be read.".into(),
             ))),
-        401 => Err(Step::SignIn),
+        },
+        401 => {
+            // A deleted channel answers 401 too; that's not an expired sign-in.
+            let body = r.text().unwrap_or_default();
+            if body.contains("youtubeSignupRequired") {
+                Err(Step::Fail(explain(401, &body)))
+            } else {
+                Err(Step::SignIn)
+            }
+        }
         s => Err(Step::Fail(explain(s, &r.text().unwrap_or_default()))),
     }
 }
@@ -751,11 +859,23 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
     if total == 0 {
         return Err("The exported video is empty.".into());
     }
-    let mut session = u.session;
+    // " final" marks a session whose last piece was sent without a clear answer.
+    let (mut session, mut sent_final) = match u.session.strip_suffix(" final") {
+        Some(s) => (s.to_string(), true),
+        None => (u.session, false),
+    };
+    if !session.is_empty() && !trusted_session(&session) {
+        session.clear();
+    }
     let mut token: Option<String> = None;
     let mut offset: Option<u64> = None; // unknown until Google says
+                                        // The most Google has confirmed: only going past it counts as progress, so
+                                        // failures that keep asking "how much arrived?" still run out of attempts.
+    let mut best: u64 = 0;
     let (mut attempt, mut renewed, mut restarts) = (0u32, false, 0u32);
     loop {
+        // Whether this step sends the last piece: Google's own answer to it is clear.
+        let mut last_piece = false;
         if cancel.load(Ordering::SeqCst) {
             return Err(CANCELLED.into());
         }
@@ -781,6 +901,11 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
             Some(tok) => match offset {
                 Some(at) if at < total => {
                     let len = CHUNK.min(total - at);
+                    last_piece = at + len == total;
+                    if last_piece && !sent_final {
+                        sent_final = true;
+                        (u.remember)(&format!("{session} final"));
+                    }
                     let mut buf = vec![0u8; len as usize];
                     file.seek(SeekFrom::Start(at))
                         .and_then(|_| file.read_exact(&mut buf))
@@ -805,7 +930,13 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
         match step {
             Step::Done(id) => return Ok(id),
             Step::At(n) => {
-                let moved = n > offset.unwrap_or(0) || offset.is_none();
+                if sent_final && n < total {
+                    // Google says the last piece didn't arrive.
+                    sent_final = false;
+                    (u.remember)(&session);
+                }
+                let moved = n > best;
+                best = best.max(n);
                 offset = Some(n);
                 renewed = false;
                 (u.progress)(n as f64 / total as f64);
@@ -830,12 +961,19 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                 token = None;
             }
             Step::Gone => {
+                if sent_final && !last_piece {
+                    // The last piece went out and no answer came back, so Google may
+                    // have the whole video; starting over could make a second copy.
+                    return Err("Google may already have this video, but Cuecast couldn’t confirm it. Check YouTube Studio or the Drive folder. If it isn’t there, remove it from the list and upload it again.".into());
+                }
                 restarts += 1;
                 if restarts > 2 {
-                    return Err("Google Drive stopped the upload. Try again later.".into());
+                    return Err("Google stopped the upload. Try again later.".into());
                 }
                 session.clear();
                 offset = None;
+                best = 0;
+                sent_final = false;
                 (u.remember)("");
             }
             Step::Fail(Fail::SignIn) => return Err(u.sign_in_again.into()),
@@ -857,6 +995,28 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_ids() {
+        use base64::Engine;
+        use serde_json::json;
+        let b64 = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+        let tok = format!(
+            "{}.{}.sig",
+            b64(json!({"alg": "RS256"})),
+            b64(json!({"sub": "1234"}))
+        );
+        assert_eq!(
+            google_id(&json!({ "id_token": tok })).as_deref(),
+            Some("1234")
+        );
+        assert_eq!(google_id(&json!({})), None);
+        assert_eq!(google_id(&json!({ "id_token": "garbage" })), None);
+        // With nobody else signed in, nothing is shared; an unknown account might be anyone.
+        assert!(!shared(Some("1234"), &[]));
+        assert!(!shared(None, &[]));
+        assert!(shared(None, &["someone".to_string()]));
+    }
 
     #[test]
     fn ids() {

@@ -537,3 +537,6 @@ input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offs
 #exYt .actions { margin-top: 0; }
 .yt-list { margin-bottom: 16px; }
 .yt-list .section-title { margin-top: 0; }
+
+/* Claude settings: show the command left to right, in full when it fits. */
+.mcp-cmd { direction: ltr; max-width: 420px; user-select: text; -webkit-user-select: text; }

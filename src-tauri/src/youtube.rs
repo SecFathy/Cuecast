@@ -130,8 +130,9 @@ fn with_store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     f(lock(&STORE).get_or_insert_with(Store::default))
 }
 
-pub fn channel_count() -> usize {
-    with_store(|s| s.channels.len())
+/// The Keychain names of the YouTube sign-ins.
+pub fn sign_ins() -> Vec<String> {
+    with_store(|s| s.channels.iter().map(|c| key(&c.id)).collect())
 }
 
 /// Tells the window to show channels and uploads again.
@@ -197,11 +198,16 @@ const NO_CHANNEL: &str =
 
 /// Signs in to one channel; Google's page asks which.
 fn add_channel(app: &AppHandle, cancel: &AtomicBool) -> Result<String, String> {
+    let others: Vec<String> = sign_ins()
+        .into_iter()
+        .chain(crate::courses::sign_ins())
+        .collect();
     let signed = sign_in(
         app,
         &SCOPES,
         "",
         &[("prompt", "select_account consent")],
+        &others,
         cancel,
     )?;
     let list = get_json(
@@ -210,11 +216,11 @@ fn add_channel(app: &AppHandle, cancel: &AtomicBool) -> Result<String, String> {
         explain,
     )?;
     let c = &list["items"][0];
-    let id = c["id"]
-        .as_str()
-        .filter(|i| valid_id(i))
-        .ok_or(NO_CHANNEL)?
-        .to_string();
+    let Some(id) = c["id"].as_str().filter(|i| valid_id(i)).map(String::from) else {
+        // Not kept: give the permission back unless another sign-in needs it.
+        discard(signed.answer(), &others);
+        return Err(NO_CHANNEL.into());
+    };
     let text = |k: &str| c["snippet"][k].as_str().unwrap_or("").to_string();
     let channel = Channel {
         id: id.clone(),
@@ -237,8 +243,9 @@ fn check_details(title: &str, description: &str) -> Result<(), String> {
     if title.chars().count() > 100 {
         return Err("The title is too long. YouTube allows 100 characters.".into());
     }
-    if description.chars().count() > 5000 {
-        return Err("The description is too long. YouTube allows 5,000 characters.".into());
+    // YouTube counts the description in bytes: Arabic letters take two, emoji four.
+    if description.len() > 5000 {
+        return Err("The description is too long for YouTube. Make it shorter (letters other than English count double).".into());
     }
     if title.contains(['<', '>']) || description.contains(['<', '>']) {
         return Err("YouTube doesn’t allow < or > in the title or description.".into());
@@ -314,9 +321,19 @@ fn run(app: &AppHandle, id: &str) -> Result<(), String> {
             Err(e) => fail(&a, &i, &e),
         }),
     };
-    crate::start_export(app.clone(), args, cancel, Some(hook))
-        .map(|_| ())
-        .inspect_err(|e| fail(app, id, e))
+    // An expired sign-in is found before the export, not after it. Only a sign-in
+    // problem stops it here: offline, the upload retries later as usual.
+    let (app2, id2, account) = (app.clone(), id.to_string(), key(&v.channel));
+    std::thread::spawn(move || {
+        if let Err(Fail::SignIn) = access_token(&account, false) {
+            mark_expired(&account);
+            return fail(&app2, &id2, SIGN_IN_AGAIN);
+        }
+        if let Err(e) = crate::start_export(app2.clone(), args, cancel, Some(hook)) {
+            fail(&app2, &id2, &e);
+        }
+    });
+    Ok(())
 }
 
 fn spawn_upload(app: AppHandle, id: String, cancel: Arc<AtomicBool>) {
@@ -446,8 +463,12 @@ pub async fn youtube_remove_channel(app: AppHandle, id: String) -> Result<(), St
         }) {
             cancel_job(&v);
         }
-        let last = channel_count() + crate::courses::account_count() <= 1;
-        forget(&key(&id), last);
+        let others: Vec<String> = sign_ins()
+            .into_iter()
+            .filter(|k| *k != key(&id))
+            .chain(crate::courses::sign_ins())
+            .collect();
+        forget(&key(&id), &others);
         change(&app, |s| s.channels.retain(|c| c.id != id));
     })
     .await
@@ -563,7 +584,7 @@ pub fn youtube_open(id: String, edit: bool) -> Result<(), String> {
     })
 }
 
-/// Debug builds: "add;CHANNELS" adds channels, "TITLE;PRIVACY[;cancel]" publishes
+/// Debug builds: "add;CHANNELS" adds channels, "remove;N" removes the first N, "TITLE;PRIVACY[;cancel]" publishes
 /// the first recording to the first channel, "retry" retries, against a stand-in server.
 #[cfg(debug_assertions)]
 pub fn debug_run(app: AppHandle) {
@@ -580,6 +601,20 @@ pub fn debug_run(app: AppHandle) {
                             "[youtube] added {}",
                             add_channel(&app, &AtomicBool::new(false))?
                         );
+                    }
+                }
+                "remove" => {
+                    let ids =
+                        with_store(|s| s.channels.iter().map(|c| c.id.clone()).collect::<Vec<_>>());
+                    for id in ids
+                        .into_iter()
+                        .take(part.get(1).and_then(|n| n.parse().ok()).unwrap_or(1))
+                    {
+                        tauri::async_runtime::block_on(youtube_remove_channel(
+                            app.clone(),
+                            id.clone(),
+                        ))?;
+                        eprintln!("[youtube] removed {id}");
                     }
                 }
                 "retry" => {
@@ -658,6 +693,9 @@ mod tests {
         assert!(check_details("", "").is_err());
         assert!(check_details(&"a".repeat(101), "").is_err());
         assert!(check_details("a", &"a".repeat(5001)).is_err());
+        // 3,000 Arabic letters are 6,000 bytes: too long for YouTube.
+        assert!(check_details("a", &"م".repeat(3000)).is_err());
+        assert!(check_details("a", &"م".repeat(2500)).is_ok());
         assert!(check_details("a<b", "").is_err() && check_details("a", "b>").is_err());
     }
 }

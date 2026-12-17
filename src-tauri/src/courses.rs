@@ -161,9 +161,15 @@ fn drive_error(status: u16, body: &str) -> Fail {
         .to_string();
     log::warn!("google drive: {status} {reason}");
     match (status, reason.as_str()) {
-        (403, "rateLimitExceeded" | "userRateLimitExceeded") | (408 | 429, _) | (500.., _) => {
-            Fail::Temporary("Google Drive is busy. Try again in a moment.".into())
-        }
+        (403, "rateLimitExceeded" | "userRateLimitExceeded" | "sharingRateLimitExceeded")
+        | (408 | 429, _)
+        | (500.., _) => Fail::Temporary("Google Drive is busy. Try again in a moment.".into()),
+        (403, "dailyLimitExceeded" | "quotaExceeded") => Fail::Final(
+            "Google Drive’s upload limit for today has been reached. Press Retry tomorrow.".into(),
+        ),
+        (403, "domainPolicy") => Fail::Final(
+            "Your organization’s Google settings don’t allow this app to upload to Drive.".into(),
+        ),
         (403, "storageQuotaExceeded" | "teamDriveFileLimitExceeded") => Fail::Final("There isn’t enough space left in this Google Drive.".into()),
         (403, "accessNotConfigured") => Fail::Final("The Google Drive API isn’t turned on for your Google client. Enable it in Google Cloud, then retry.".into()),
         (403, _) => Fail::Final("You don’t have permission to add files to this folder.".into()),
@@ -201,7 +207,11 @@ fn drive_sign_in(
             ("mimetypes", FOLDER_TYPE),
         ]);
     }
-    let signed = sign_in(app, &[SCOPE], account_hint, &extra, cancel)?;
+    let others: Vec<String> = sign_ins()
+        .into_iter()
+        .chain(crate::youtube::sign_ins())
+        .collect();
+    let signed = sign_in(app, &[SCOPE], account_hint, &extra, &others, cancel)?;
     let about = get_json(
         &format!("{}/drive/v3/about?fields=user(emailAddress)", api()),
         &signed.token,
@@ -495,9 +505,9 @@ pub fn changed(app: &AppHandle) {
     let _ = app.emit_to("main", "courses-changed", courses_state());
 }
 
-/// Drive accounts signed in now.
-pub fn account_count() -> usize {
-    with_store(|s| s.accounts.len())
+/// The Keychain names of the Drive sign-ins.
+pub fn sign_ins() -> Vec<String> {
+    with_store(|s| s.accounts.clone())
 }
 
 /// Signs in with Google in the browser. Returns the account.
@@ -541,7 +551,8 @@ pub fn course_save(
     if !folder.id.is_empty() && (!valid_id(&folder.id) || folder.account.is_empty()) {
         return Err("That Google Drive folder can’t be used. Choose it again.".into());
     }
-    change(&app, |s| {
+    let mut moved = Vec::new();
+    let result = change(&app, |s| {
         if s.courses
             .iter()
             .any(|c| Some(&c.id) != id.as_ref() && c.name.to_lowercase() == name.to_lowercase())
@@ -556,8 +567,10 @@ pub fn course_save(
                     .find(|c| &c.id == id)
                     .ok_or("That course no longer exists.")?;
                 if c.folder.id != folder.id || c.folder.account != folder.account {
-                    // Unfinished uploads start over in the new folder.
+                    // Unfinished uploads start over in the new folder; one that is
+                    // running is stopped, or it would finish in the old one.
                     c.tutorials.iter_mut().for_each(|t| t.session.clear());
+                    moved.extend(c.tutorials.iter().map(|t| t.id.clone()));
                 }
                 c.name = name;
                 c.folder = folder;
@@ -577,7 +590,11 @@ pub fn course_save(
                 Ok(id)
             }
         }
-    })
+    });
+    for t in &moved {
+        cancel_job(t);
+    }
+    result
 }
 
 /// Removes a course from Cuecast. Videos in Google Drive and on this Mac stay.
@@ -747,8 +764,12 @@ pub async fn course_disconnect(app: AppHandle, account: String) -> Result<(), St
         for t in busy {
             cancel_job(&t);
         }
-        let last = account_count() + crate::youtube::channel_count() <= 1;
-        forget(&account, last);
+        let others: Vec<String> = sign_ins()
+            .into_iter()
+            .filter(|a| *a != account)
+            .chain(crate::youtube::sign_ins())
+            .collect();
+        forget(&account, &others);
         change(&app, |s| s.accounts.retain(|a| *a != account));
     })
     .await

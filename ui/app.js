@@ -692,34 +692,36 @@ function renderSummary() {
 function surface() { return invoke('show_main_window').catch(() => {}); }
 
 let starting = false;
+/** Starts recording. Returns an error message, or nothing when it started. */
 async function startRecording() {
-  if (state !== 'idle' || starting) return;
+  if (state !== 'idle' || starting) return 'Cuecast is busy.';
   starting = true;
-  try { await startRecordingInner(); } finally { starting = false; }
+  try { return await startRecordingInner(); } finally { starting = false; }
 }
+function fail(msg) { showError(msg); return msg; }
 async function startRecordingInner() {
   const perms = await invoke('get_permissions');
   if (!perms.screen) {
     await surface(); go('settings');
-    return showError('Cuecast needs Screen Recording permission. Allow it in System Settings, then quit and reopen Cuecast.');
+    return fail('Cuecast needs Screen Recording permission. Allow it in System Settings, then quit and reopen Cuecast.');
   }
   // Re-check sources so a closed window or unplugged display is caught before the countdown.
   await loadSources();
   if (S.mode === 'window' && !sources.windows.find((w) => w.id === S.window_id)) {
     await surface(); go('record'); setMode('window');
-    return showError(S.window_id ? 'That window was closed. Pick another window to record.' : 'Pick a window to record first.');
+    return fail(S.window_id ? 'That window was closed. Pick another window to record.' : 'Pick a window to record first.');
   }
   if (S.mode === 'area' && !S.area) {
     await surface(); go('record'); setMode('area');
-    return showError('Select an area on screen first.');
+    return fail('Select an area on screen first.');
   }
   if (S.mic_id && (perms.microphone === 'denied' || perms.microphone === 'restricted')) {
     await surface(); go('record');
-    return showError('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or turn the microphone off.');
+    return fail('Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone, or turn the microphone off.');
   }
   if (S.camera_enabled && (perms.camera === 'denied' || perms.camera === 'restricted')) {
     await surface(); go('record');
-    return showError('Camera access is blocked. Allow it in System Settings → Privacy & Security → Camera, or turn the camera off.');
+    return fail('Camera access is blocked. Allow it in System Settings → Privacy & Security → Camera, or turn the camera off.');
   }
   if (S.mic_id && perms.microphone === 'prompt') await invoke('request_permission', { kind: 'microphone' });
   if (S.camera_enabled && perms.camera === 'prompt') await invoke('request_permission', { kind: 'camera' });
@@ -751,13 +753,16 @@ async function startRecordingInner() {
     await invoke('start_recording', { args });
   } catch (e) {
     state = 'idle';
-    showError(String(e));
     startMeter();
+    const msg = String(e);
+    // Cancelled during the countdown: the backend's marker starts with a NUL character.
+    if (msg.startsWith('\u0000')) return msg;
+    return fail(msg);
   } finally {
     $('#recordBtn').disabled = false;
   }
 }
-$('#recordBtn').onclick = startRecording;
+$('#recordBtn').onclick = () => startRecording();
 
 // ------------------------------------------------------------------ teleprompter page
 function words(t) { return (t.trim().match(/\S+/g) || []).length; }
@@ -898,6 +903,39 @@ async function renderSettings() {
   bindSwitch('showCursor', S.show_cursor, (v) => save({ show_cursor: v }));
   bindSwitch('showClicks', S.show_clicks, (v) => save({ show_clicks: v }));
   renderPermissions();
+  renderAiApps();
+}
+async function renderAiApps() {
+  const info = await invoke('mcp_info');
+  const on = !!S.claude_control;
+  bindSwitch('mcpOn', on, async (v) => { await save({ claude_control: v }); renderAiApps(); if (v) toast('AI apps can now control Cuecast. Add it to your app below.'); });
+  $$('.mcp-row').forEach((r) => r.classList.toggle('hidden', !on));
+  const q = (t) => (/^[\w\/.\-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`);
+  const exe = `${q(info.command)} --mcp`;
+  const cmds = {
+    claude: `claude mcp add --scope user cuecast -- ${exe}`,
+    codex: `codex mcp add cuecast -- ${exe}`,
+    opencode: `opencode mcp add --global cuecast -- ${exe}`,
+  };
+  for (const [k, id] of [['claude', 'mcpCmdClaude'], ['codex', 'mcpCmdCodex'], ['opencode', 'mcpCmdOpencode']]) {
+    $('#' + id).textContent = cmds[k];
+    $('#' + id).title = cmds[k];
+  }
+  cmds.desktop = JSON.stringify({ cuecast: { command: info.command, args: info.args } }, null, 2).slice(2, -2).replace(/^ {2}/gm, '');
+  $$('[data-mcp-copy]').forEach((b) => {
+    const k = b.dataset.mcpCopy;
+    b.onclick = () => copyText(cmds[k], k === 'desktop'
+      ? 'Copied. Paste it inside "mcpServers" and restart Claude.'
+      : 'Command copied. Paste it in Terminal, then start a new session.');
+  });
+}
+async function copyText(t, done) {
+  try { await navigator.clipboard.writeText(t); }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  toast(done);
 }
 $('#outReveal').onclick = () => invoke('open_output_dir');
 $('#outChange').onclick = async () => {
@@ -998,6 +1036,8 @@ function exportView(which) {
 }
 
 async function openExport(path) {
+  // One export at a time in this window: replacing it would lose the running one.
+  if (exp.running) { $('#exportOverlay')?.classList.add('show'); toast('Wait for the current export to finish.'); return; }
   let plan;
   try { plan = await invoke('export_plan', { path }); } catch (e) { showError(String(e)); return; }
   exp = { plan, path, id: 0, running: false, out: '' };
@@ -1136,6 +1176,19 @@ listen('recording-state', (e) => {
   }
 });
 listen('shortcut-start', () => startRecording());
+// Claude (through Settings → Claude) asks to start, change settings or show a page.
+listen('mcp-start', async (e) => {
+  let error = null;
+  try { error = (await startRecording()) || null; } catch (err) { error = String(err); }
+  invoke('mcp_started', { id: e.payload, error });
+});
+listen('mcp-refresh', async () => {
+  S = await invoke('get_settings');
+  renderRecordPanel(); renderQuality(); renderPrompterControls(); paintCamEnabled();
+  renderMics(); renderCameraOptions(); renderSummary();
+  if ($('#page-settings').classList.contains('active')) renderSettings();
+});
+listen('mcp-go', async (e) => { go(e.payload); });
 listen('area-selected', async (e) => {
   if (!e.payload) return;
   await save({ area: e.payload, display_id: e.payload.display_id, mode: 'area' });
@@ -1149,7 +1202,7 @@ listen('settings-changed', (e) => {
   S = e.payload.settings;
   if ('camera_enabled' in patch) paintCamEnabled();
   if ('camera_shape' in patch || 'camera_size' in patch || 'camera_mirror' in patch) renderRecordPanel();
-  if (patch.prompter && !('text' in patch.prompter)) renderPrompterControls();
+  if (patch.prompter) renderPrompterControls();
   renderSummary();
 });
 
@@ -1293,6 +1346,7 @@ listen('shortcuts-changed', (e) => renderShortcuts(e.payload));
     if (state === 'idle') openExport(m.path);
   };
   listen('open-project', (e) => openProject(e.payload));
+  invoke('mcp_ready').catch(() => {});
   invoke('take_pending_open').then(openProject);
   invoke('debug_ui').then(async (d) => {
     if (!d) return;

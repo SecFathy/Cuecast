@@ -334,6 +334,30 @@
           <div class="sc-msg hidden" id="scMsg" role="status"></div>
           <div class="row"><div class="label"><div class="t">Teleprompter speed</div><div class="d">While the teleprompter is focused</div></div><span><kbd>↑</kbd> <kbd>↓</kbd> · <kbd>Space</kbd></span></div>
         </div>
+        <div class="section-title">AI apps</div>
+        <div class="card">
+          <div class="row">
+            <div class="label"><div class="t">Let AI apps control Cuecast</div><div class="d">Claude, Codex or OpenCode can record, edit the script, export and upload. Only apps on this Mac, under your account, can connect.</div></div>
+            <label class="switch"><input type="checkbox" id="mcpOn" aria-label="Let AI apps control Cuecast" /><span></span></label>
+          </div>
+          <div class="row hidden mcp-row">
+            <div class="label"><div class="t">Claude Code</div><div class="path mcp-cmd" id="mcpCmdClaude"></div></div>
+            <button class="btn sm" data-mcp-copy="claude" aria-label="Copy the Claude Code command">Copy Command</button>
+          </div>
+          <div class="row hidden mcp-row">
+            <div class="label"><div class="t">Codex</div><div class="path mcp-cmd" id="mcpCmdCodex"></div></div>
+            <button class="btn sm" data-mcp-copy="codex" aria-label="Copy the Codex command">Copy Command</button>
+          </div>
+          <div class="row hidden mcp-row">
+            <div class="label"><div class="t">OpenCode</div><div class="path mcp-cmd" id="mcpCmdOpencode"></div></div>
+            <button class="btn sm" data-mcp-copy="opencode" aria-label="Copy the OpenCode command">Copy Command</button>
+          </div>
+          <div class="row hidden mcp-row">
+            <div class="label"><div class="t">Claude Desktop</div><div class="d">Settings → Developer → Edit Config, then add this under "mcpServers"</div></div>
+            <button class="btn sm" data-mcp-copy="desktop" aria-label="Copy the Claude Desktop config">Copy Config</button>
+          </div>
+        </div>
+
         <div class="section-title">Support</div>
         <div class="card">
           <div class="row hidden" id="updRow"><div class="label"><div class="t">Updates</div><div class="d" id="updText">Check whether a newer version is available</div></div><button class="btn sm" id="updCheck">Check for Updates</button></div>
