@@ -186,6 +186,22 @@ To build the client in instead, set `CUECAST_GOOGLE_CLIENT_ID` and `CUECAST_GOOG
 
 ## Get started
 
+### Install
+
+**Download:** open the [latest release](https://github.com/SecFathy/Cuecast/releases/latest), download the `.dmg`, open it and drag Cuecast into Applications. Cuecast needs macOS 15 Sequoia or later. Release builds aren't notarized yet, so macOS blocks Cuecast the first time: try to open it once, then open System Settings → Privacy & Security and click **Open Anyway** next to Cuecast.
+
+**Or build and install it in one step** (macOS 15 Sequoia or later). The script installs the Rust toolchain and the Tauri CLI if they're missing, updates Rust if it's too old, builds Cuecast and puts it in /Applications (or in ~/Applications if /Applications isn't writable):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SecFathy/Cuecast/main/scripts/install.sh | bash
+```
+
+Run the same command again to update. From a clone, run `git pull` and then `scripts/install.sh`: the script builds the clone as it is.
+
+Either way, open Cuecast from Spotlight or the Applications folder.
+
+### Run from source
+
 **You need** macOS 15 Sequoia or later, the [Rust toolchain](https://rustup.rs), Xcode Command Line Tools and the Tauri CLI.
 
 ```bash
@@ -197,7 +213,9 @@ cd Cuecast/src-tauri
 cargo tauri dev
 ```
 
-The first time you record, macOS asks for **Screen & System Audio Recording**, **Microphone** and **Camera** access. After you allow screen recording, quit and reopen Cuecast.
+### First recording
+
+The first time you record, macOS asks for **Screen & System Audio Recording**, **Microphone** and **Camera** access. After you allow screen recording, quit and reopen Cuecast. Builds that aren't signed with a Developer ID, including the release DMG and the install script, ask again after each update.
 
 ## Shortcuts
 
