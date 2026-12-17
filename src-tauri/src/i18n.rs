@@ -97,6 +97,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Hide Cuecast" => "إخفاء Cuecast",
         "Hide Others" => "إخفاء الآخرين",
         "Show All" => "إظهار الكل",
+        "Cuecast is installing an update." => "يجري الآن تثبيت تحديث لـ Cuecast.",
         _ => return None,
     })
 }
@@ -157,6 +158,7 @@ mod tests {
             "Hide Cuecast",
             "Hide Others",
             "Show All",
+            "Cuecast is installing an update.",
         ] {
             assert!(arabic(s).is_some(), "{s}");
         }

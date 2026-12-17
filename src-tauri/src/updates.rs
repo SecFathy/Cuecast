@@ -49,6 +49,7 @@ const CANCELLED: &str = "cancelled";
 /// The update shown to the user, so that exactly this one is installed.
 static FOUND: Mutex<Option<Update>> = Mutex::new(None);
 static CANCEL_DOWNLOAD: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 static UPDATING: AtomicBool = AtomicBool::new(false);
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
@@ -151,6 +152,7 @@ pub async fn install_update(app: AppHandle, version: Option<String>) -> Result<(
     if UPDATING.swap(true, Ordering::SeqCst) {
         return Err(ALREADY_UPDATING.into());
     }
+    CANCEL_REQUESTED.store(false, Ordering::SeqCst);
     *capture::lock(&LAST_FAILURE) = None;
     let result = run_update(app, version).await;
     UPDATING.store(false, Ordering::SeqCst);
@@ -166,26 +168,21 @@ async fn run_update(app: AppHandle, version: Option<String>) -> Result<(), Strin
     if let Some(reason) = blocker(&app) {
         return Err(reason.into());
     }
-    if capture::lock(&FOUND).is_none() {
-        check_update(app.clone()).await?;
-    }
-    let update = capture::lock(&FOUND).clone().ok_or(UP_TO_DATE)?;
-    if version.is_some_and(|v| v != update.version) {
-        return Err(OTHER_VERSION.into());
-    }
-    log::info!("downloading update {}", update.version);
-    let bytes = download(&app, update.clone()).await?;
+    let (update, bytes) = fetch(&app, version).await?;
 
-    INSTALLING.store(true, Ordering::SeqCst);
+    begin_install()?;
     let result = match blocker(&app) {
         Some(reason) => Err(reason.to_string()),
         None => {
             let _ = app.emit_to("main", "update-progress", json!({ "installing": true }));
             log::info!("installing update {}", update.version);
-            tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| failed("install", e, INSTALL_FAILED)))
+            match tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await {
+                Ok(r) => r.map_err(|e| failed("install", e, INSTALL_FAILED)),
+                Err(e) => {
+                    log::error!("update install: {e}");
+                    Err(INSTALL_FAILED.into())
+                }
+            }
         }
     };
     if let Err(e) = result {
@@ -196,43 +193,81 @@ async fn run_update(app: AppHandle, version: Option<String>) -> Result<(), Strin
     app.restart();
 }
 
-async fn download(app: &AppHandle, update: Update) -> Result<Vec<u8>, String> {
+/// The point of no return: a cancel either arrives before this and stops the
+/// update, or is too late.
+fn begin_install() -> Result<(), String> {
+    let _cancel = capture::lock(&CANCEL_DOWNLOAD);
+    if CANCEL_REQUESTED.load(Ordering::SeqCst) {
+        log::info!("update cancelled");
+        return Err(CANCELLED.into());
+    }
+    INSTALLING.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Finds the update and downloads it, in a task that `cancel_update` can stop.
+async fn fetch(app: &AppHandle, version: Option<String>) -> Result<(Update, Vec<u8>), String> {
     let app = app.clone();
     let task = tauri::async_runtime::spawn(async move {
-        let mut done = 0u64;
-        let mut shown = None;
-        let on_chunk = |len: usize, total: Option<u64>| {
-            done += len as u64;
-            let step = match total {
-                Some(t) if t > 0 => done * 100 / t,
-                _ => done / 1_000_000,
-            };
-            if shown.replace(step) != Some(step) {
-                let _ = app.emit_to(
-                    "main",
-                    "update-progress",
-                    json!({ "done": done, "total": total }),
-                );
-            }
-        };
-        update.download(on_chunk, || {}).await
+        if capture::lock(&FOUND).is_none() {
+            check_update(app.clone()).await?;
+        }
+        let update = capture::lock(&FOUND).clone().ok_or(UP_TO_DATE)?;
+        if version.is_some_and(|v| v != update.version) {
+            return Err(OTHER_VERSION.into());
+        }
+        log::info!("downloading update {}", update.version);
+        let bytes = download(&app, &update).await?;
+        Ok::<_, String>((update, bytes))
     });
     let abort = task.inner().abort_handle();
-    *capture::lock(&CANCEL_DOWNLOAD) = Some(Box::new(move || abort.abort()));
+    {
+        let mut cancel = capture::lock(&CANCEL_DOWNLOAD);
+        if CANCEL_REQUESTED.load(Ordering::SeqCst) {
+            abort.abort();
+        }
+        *cancel = Some(Box::new(move || abort.abort()));
+    }
     let result = task.await;
     *capture::lock(&CANCEL_DOWNLOAD) = None;
-    match result {
-        Ok(r) => r.map_err(|e| failed("download", e, DOWNLOAD_FAILED)),
-        Err(_) => {
-            log::info!("update download cancelled");
-            Err(CANCELLED.into())
-        }
+    if CANCEL_REQUESTED.load(Ordering::SeqCst) {
+        log::info!("update cancelled");
+        return Err(CANCELLED.into());
     }
+    result.unwrap_or_else(|e| {
+        log::error!("update download: {e}");
+        Err(DOWNLOAD_FAILED.into())
+    })
+}
+
+async fn download(app: &AppHandle, update: &Update) -> Result<Vec<u8>, String> {
+    let mut done = 0u64;
+    let mut shown = None;
+    let on_chunk = |len: usize, total: Option<u64>| {
+        done += len as u64;
+        let step = match total {
+            Some(t) if t > 0 => done * 100 / t,
+            _ => done / 1_000_000,
+        };
+        if shown.replace(step) != Some(step) {
+            let _ = app.emit_to(
+                "main",
+                "update-progress",
+                json!({ "done": done, "total": total }),
+            );
+        }
+    };
+    update
+        .download(on_chunk, || {})
+        .await
+        .map_err(|e| failed("download", e, DOWNLOAD_FAILED))
 }
 
 #[tauri::command]
 pub fn cancel_update() {
-    if let Some(cancel) = capture::lock(&CANCEL_DOWNLOAD).as_ref() {
+    let cancel = capture::lock(&CANCEL_DOWNLOAD);
+    CANCEL_REQUESTED.store(true, Ordering::SeqCst);
+    if let Some(cancel) = cancel.as_ref() {
         cancel();
     }
 }
@@ -259,6 +294,19 @@ mod tests {
             feed(Some("http://localhost/x"), true),
             Some("http://localhost/x")
         );
+    }
+
+    #[test]
+    fn a_cancel_before_the_install_stops_it() {
+        CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+        cancel_update();
+        assert_eq!(begin_install(), Err(CANCELLED.to_string()));
+        assert!(!installing());
+
+        CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+        assert_eq!(begin_install(), Ok(()));
+        assert!(installing());
+        INSTALLING.store(false, Ordering::SeqCst);
     }
 
     #[test]

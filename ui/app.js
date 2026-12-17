@@ -1221,6 +1221,11 @@ $('#updCheck').onclick = checkUpdates;
 $('#updClose').onclick = closeUpdates;
 // After a failure, look again first: the version may have changed.
 $('#updGo').onclick = () => (updView === 'available' ? installUpdate() : checkUpdates());
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !updView) return;
+  e.stopImmediatePropagation();
+  if (updView !== 'downloading') closeUpdates();
+}, true);
 listen('update-progress', (e) => {
   if (updView !== 'downloading') return;
   if (e.payload.installing) showUpdates('installing');
@@ -1261,7 +1266,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   $('#doneOverlay').classList.remove('show');
   if (!exp.running) closeExport();
-  if (updView && updView !== 'downloading') closeUpdates();
 });
 
 // ------------------------------------------------------------------ export
