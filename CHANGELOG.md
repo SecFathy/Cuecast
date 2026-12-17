@@ -1,8 +1,10 @@
 # Changelog
 
-Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no version has been released yet, so entries are grouped by date.
+Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by version; earlier ones by date.
 
 ## Unreleased
+
+## 1.0.1 (2026-12-17)
 
 ### Added
 - Profiles: save your setup as a named profile, such as a YouTube channel's or a high-quality one, and switch to it in one click from the Record page or File › Profiles. Create, edit, update, rename and delete them in Settings → Profiles. A profile sets only the parts you choose, and AI apps can manage and apply profiles too.
@@ -10,6 +12,13 @@ Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no 
 - **Check for Updates…** in the app menu, the menu bar icon and Settings → Support. It shows the release notes, then downloads, installs and reopens Cuecast. Cuecast also checks quietly, at most once a day, when its window first opens, and only shows a dot on Settings. Updating waits until recordings, exports and uploads to Google Drive and YouTube are finished. (Abdelrahman Mohamed)
 - Settings… (⌘,) in the app menu. (Abdelrahman Mohamed)
 - The release workflow publishes signed update files when the signing key is set. (Abdelrahman Mohamed)
+
+### Fixed
+- Recording an area from an AI app now works. The area was dropped before recording because it didn't say which display it was on; it now takes the display given, the current one or the main one, and must fit on it.
+
+## 1.0.0 (2026-12-17)
+
+### Added
 - Arabic, with a right-to-left layout. Settings → Language follows the Mac or picks English or Arabic, and switches live. (Abdelrahman Mohamed)
 - Open at Login, and the choice of showing Cuecast in the menu bar, the Dock or both. At login it opens hidden. (Abdelrahman Mohamed)
 - A one-step install script, and a workflow that attaches a universal DMG to each GitHub release. (Abdelrahman Mohamed)
@@ -24,7 +33,6 @@ Notable changes to Cuecast, newest first. The app version is still 1.0.0 and no 
 - Google sign-in also asks for "openid", which only tells Cuecast which Google account each sign-in belongs to.
 
 ### Fixed
-- Recording an area from an AI app now works. The area was dropped before recording because it didn't say which display it was on; it now takes the display given, the current one or the main one, and must fit on it.
 - Lint errors on current stable Rust that failed every CI run. (Abdelrahman Mohamed)
 - Discarding or restarting during the countdown no longer throws away the next recording; it cancels the countdown.
 - Choosing Quit while a recording was still starting could leave it unsaved.
