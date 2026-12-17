@@ -391,17 +391,9 @@ New interface text needs an Arabic entry in `ui/i18n.js`; text built in JavaScri
 
 Thanks to everyone who helped build Cuecast.
 
-<table>
-  <tr>
-    <td align="center" valign="top" width="160">
-      <a href="https://github.com/obadasemary">
-        <img src="https://avatars.githubusercontent.com/u/7041989?v=4&s=100" width="80" height="80" alt="Abdelrahman Mohamed"><br>
-        <b>Abdelrahman Mohamed</b>
-      </a><br>
-      <sub>Arabic translation · Open at Login · Installer</sub>
-    </td>
-  </tr>
-</table>
+<a href="https://github.com/SecFathy/Cuecast/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=SecFathy/Cuecast" alt="Cuecast contributors">
+</a>
 
 ## License
 
