@@ -98,6 +98,9 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Hide Others" => "إخفاء الآخرين",
         "Show All" => "إظهار الكل",
         "Cuecast is installing an update." => "يجري الآن تثبيت تحديث لـ Cuecast.",
+        "The recording couldn’t be read to the end, so the video wasn’t saved. The file may be damaged, or its disk may have been disconnected." => {
+            "تعذّرت قراءة التسجيل حتى نهايته، لذلك لم يُحفظ الفيديو. قد يكون الملف تالفًا أو القرص الموجود عليه قد فُصل."
+        }
         _ => return None,
     })
 }
@@ -159,6 +162,7 @@ mod tests {
             "Hide Others",
             "Show All",
             "Cuecast is installing an update.",
+            "The recording couldn’t be read to the end, so the video wasn’t saved. The file may be damaged, or its disk may have been disconnected.",
         ] {
             assert!(arabic(s).is_some(), "{s}");
         }

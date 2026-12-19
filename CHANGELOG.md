@@ -4,6 +4,9 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 
 ## Unreleased
 
+### Fixed
+- An export no longer reports success with a shortened video when the recording can't be read to the end, for example because its disk was disconnected. Cuecast now shows an error and keeps any earlier export. Mixing the audio while saving a recording has the same check, so it can't replace the recording with a shortened copy. (Abdelrahman Mohamed)
+
 ## 1.0.1 (2026-12-17)
 
 ### Added

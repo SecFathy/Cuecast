@@ -167,6 +167,70 @@ pub(crate) fn settings_dict(
     NSDictionary::from_retained_objects(&keys, &vals)
 }
 
+const UNREADABLE: &str = "The recording couldn’t be read to the end, so the video wasn’t saved. The file may be damaged, or its disk may have been disconnected.";
+
+/// The start of the latest video frame read, in seconds.
+#[derive(Default)]
+struct Reached(std::sync::atomic::AtomicU64);
+
+impl Reached {
+    fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn note(&self, buf: &CMSampleBuffer) {
+        let at = unsafe { buf.presentation_time_stamp().seconds() };
+        self.0.store(
+            self.get().max(at).to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Whether the frames stopped before the last one of `track`. A cut movie
+    /// can run out of frames without its reader reporting a failure. The last
+    /// frame can stay on screen for long, so its start is what counts.
+    fn short_of(&self, track: &AVAssetTrack) -> bool {
+        let Some(last) = (unsafe { last_frame_start(track) }) else {
+            return false;
+        };
+        let short = last - self.get() > 0.5;
+        if short {
+            log::error!("video stopped at {:.2} s of {last:.2} s", self.get());
+        }
+        short
+    }
+}
+
+/// When the last frame of `track` starts, from the movie's index.
+unsafe fn last_frame_start(track: &AVAssetTrack) -> Option<f64> {
+    if !track.canProvideSampleCursors() {
+        return None;
+    }
+    let range = track.timeRange();
+    let end = range.start.seconds() + range.duration.seconds();
+    let at = CMTime::new(((end - 0.001) * SR) as i64, SR as i32);
+    let indexed = track.samplePresentationTimeForTrackTime(at);
+    let frame = track.makeSampleCursorWithPresentationTimeStamp(indexed)?;
+    let shown_for = indexed.seconds() - frame.presentationTimeStamp().seconds();
+    Some(end - shown_for).filter(|t| t.is_finite())
+}
+
+/// A reader that fails partway returns no more samples, exactly as it does at
+/// the end of the movie; its status tells the two apart.
+fn stopped_early(reader: &AVAssetReader) -> bool {
+    let failed = unsafe { reader.status() } == AVAssetReaderStatus::Failed;
+    if failed {
+        let error = unsafe { reader.error() };
+        log::error!(
+            "reading stopped early: {}",
+            error
+                .map(|e| e.localizedDescription().to_string())
+                .unwrap_or_else(|| "unknown".into())
+        );
+    }
+    failed
+}
+
 /// If the movie has more than one audio track (system audio + microphone),
 /// mix them into a single AAC track so every player hears both. Video is
 /// passed through untouched, so this is fast and lossless.
@@ -257,7 +321,10 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
         }
         writer.startSessionAtSourceTime(kCMTimeZero);
 
-        let pump = |out: Retained<AVAssetReaderOutput>, input: Retained<AVAssetWriterInput>| {
+        let reached = std::sync::Arc::new(Reached::default());
+        let pump = |out: Retained<AVAssetReaderOutput>,
+                    input: Retained<AVAssetWriterInput>,
+                    reached: Option<std::sync::Arc<Reached>>| {
             let out = SendBox(out);
             let input = SendBox(input);
             let writer = SendBox(writer.clone());
@@ -269,6 +336,9 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
                         && reader.0.status() == AVAssetReaderStatus::Reading
                 };
                 'samples: while let Some(buf) = out.0.copyNextSampleBuffer() {
+                    if let Some(r) = &reached {
+                        r.note(&buf);
+                    }
                     // Never spin forever: bail out if the writer or reader failed.
                     while !input.0.isReadyForMoreMediaData() {
                         if !alive() {
@@ -284,10 +354,20 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
                 input.0.markAsFinished();
             })
         };
-        let t1 = pump(Retained::into_super(video_out), video_in);
-        let t2 = pump(Retained::into_super(audio_out), audio_in);
+        let t1 = pump(
+            Retained::into_super(video_out),
+            video_in,
+            Some(reached.clone()),
+        );
+        let t2 = pump(Retained::into_super(audio_out), audio_in, None);
         let _ = t1.join();
         let _ = t2.join();
+        let writing = writer.status() == AVAssetWriterStatus::Writing;
+        if writing && (stopped_early(&reader) || reached.short_of(&video_track)) {
+            writer.cancelWriting();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(UNREADABLE).into());
+        }
 
         let (tx, rx) = mpsc::channel::<()>();
         let tx = Mutex::new(Some(tx));
@@ -543,7 +623,7 @@ pub struct Conversion<'a> {
 /// Copies or re-encodes a movie, optionally replacing its audio with a mix of
 /// separate tracks at chosen volumes.
 pub fn convert(job: &Conversion) -> Result<(), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::Ordering;
     let err = |e: Retained<objc2_foundation::NSError>| e.localizedDescription().to_string();
     unsafe {
         let asset = AVURLAsset::URLAssetWithURL_options(&file_url(job.video), None);
@@ -730,12 +810,12 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         }
         writer.startSessionAtSourceTime(kCMTimeZero);
 
-        let done_at = std::sync::Arc::new(AtomicU64::new(0f64.to_bits()));
+        let reached = std::sync::Arc::new(Reached::default());
         let pump = |out: Retained<AVAssetReaderOutput>,
                     input: Retained<AVAssetWriterInput>,
                     reader: Retained<AVAssetReader>,
                     gain: f32,
-                    track_time: Option<std::sync::Arc<AtomicU64>>| {
+                    reached: Option<std::sync::Arc<Reached>>| {
             let (out, input, writer, reader) = (
                 SendBox(out),
                 SendBox(input),
@@ -752,11 +832,8 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                     if gain != 1.0 {
                         amplify(&buf, gain);
                     }
-                    if let Some(t) = &track_time {
-                        t.store(
-                            buf.presentation_time_stamp().seconds().to_bits(),
-                            Ordering::Relaxed,
-                        );
+                    if let Some(r) = &reached {
+                        r.note(&buf);
                     }
                     while !input.0.isReadyForMoreMediaData() {
                         if !alive() {
@@ -777,7 +854,7 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
             video_in,
             vreader.clone(),
             1.0,
-            Some(done_at.clone()),
+            Some(reached.clone()),
         );
         let t2 = audio.map(|(out, input)| {
             pump(
@@ -795,9 +872,7 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                 vreader.cancelReading();
                 areader.cancelReading();
             }
-            (job.progress)(
-                (f64::from_bits(done_at.load(Ordering::Relaxed)) / vdur).clamp(0.0, 0.99),
-            );
+            (job.progress)((reached.get() / vdur).clamp(0.0, 0.99));
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = t1.join();
@@ -808,6 +883,16 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
             writer.cancelWriting();
             let _ = std::fs::remove_file(&job.tmp);
             return Err("cancelled".into());
+        }
+        let writing = writer.status() == AVAssetWriterStatus::Writing;
+        if writing
+            && (stopped_early(&vreader)
+                || stopped_early(&areader)
+                || reached.short_of(&video_track))
+        {
+            writer.cancelWriting();
+            let _ = std::fs::remove_file(&job.tmp);
+            return Err(crate::i18n::tr(UNREADABLE).into());
         }
 
         let (tx, rx) = mpsc::channel::<()>();
@@ -1528,5 +1613,153 @@ mod export_tests {
             });
             println!("{name}: {:?} in {:.2}s", r, t.elapsed().as_secs_f64());
         }
+    }
+}
+
+#[cfg(test)]
+mod read_failure_tests {
+    use super::*;
+
+    const MOVIE: &[u8] = include_bytes!("../tests/fixtures/two-audio-tracks.mp4");
+
+    /// Ten seconds whose last frame starts at 4 s.
+    const STILL_ENDING: &[u8] = include_bytes!("../tests/fixtures/still-ending.mp4");
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("cuecast-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        fn movie(&self, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join("recording.mp4");
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.contains(".mp4.sb-"))
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn export(
+        folder: &Folder,
+        video: &Path,
+        encoding: Option<VideoEncoding>,
+        stems: Option<Stems>,
+    ) -> Result<(), String> {
+        convert(&Conversion {
+            video,
+            encoding,
+            stems,
+            audio_bitrate: 128_000,
+            out: &folder.0.join("exported.mp4"),
+            tmp: folder.0.join(".exported.mp4.exporting-1.mp4"),
+            progress: &|_| {},
+            cancel: &std::sync::atomic::AtomicBool::new(false),
+            for_sharing: true,
+        })
+    }
+
+    fn encodings() -> [Option<VideoEncoding>; 2] {
+        let encode = VideoEncoding {
+            hevc: false,
+            width: 160,
+            height: 120,
+            bitrate: 200_000,
+        };
+        [None, Some(encode)]
+    }
+
+    #[test]
+    fn a_readable_movie_is_exported_whole() {
+        for (movie, encoding) in [MOVIE, STILL_ENDING]
+            .into_iter()
+            .flat_map(|m| encodings().map(|e| (m, e)))
+        {
+            let folder = Folder::new("export-whole");
+            let video = folder.movie(movie);
+            export(&folder, &video, encoding, None).unwrap();
+            let secs = playable_seconds(&folder.0.join("exported.mp4"));
+            assert!((secs - 10.0).abs() < 0.2, "{secs}");
+        }
+    }
+
+    #[test]
+    fn a_movie_that_stops_being_readable_is_not_exported() {
+        for encoding in encodings() {
+            let folder = Folder::new("export-cut");
+            let video = folder.movie(&MOVIE[..MOVIE.len() / 2]);
+            std::fs::write(folder.0.join("exported.mp4"), b"earlier export").unwrap();
+            let result = export(&folder, &video, encoding, None);
+            assert!(result.is_err());
+            assert_eq!(
+                std::fs::read(folder.0.join("exported.mp4")).unwrap(),
+                b"earlier export"
+            );
+            assert_eq!(folder.files(), ["exported.mp4", "recording.mp4"]);
+        }
+    }
+
+    #[test]
+    fn a_cut_video_is_not_exported_with_whole_separate_audio() {
+        for encoding in encodings() {
+            let folder = Folder::new("export-stems");
+            let video = folder.movie(&MOVIE[..MOVIE.len() / 2]);
+            let voice = folder.0.join("voice.mp4");
+            std::fs::write(&voice, MOVIE).unwrap();
+            for gain in [0.0, 0.5] {
+                let stems = Some(vec![(voice.clone(), 0.0, gain)]);
+                assert!(export(&folder, &video, encoding.clone(), stems).is_err());
+                assert_eq!(folder.files(), ["recording.mp4", "voice.mp4"]);
+            }
+        }
+    }
+
+    #[test]
+    fn audio_tracks_are_merged_only_when_all_of_the_movie_is_readable() {
+        let folder = Folder::new("merge");
+        let video = folder.movie(MOVIE);
+        assert_eq!(merge_audio_tracks(&video), Ok(true));
+        assert!((playable_seconds(&video) - 10.0).abs() < 0.2);
+
+        let cut = &MOVIE[..MOVIE.len() / 2];
+        let video = folder.movie(cut);
+        assert!(merge_audio_tracks(&video).is_err());
+        assert_eq!(std::fs::read(&video).unwrap(), cut);
+        assert_eq!(folder.files(), ["recording.mp4"]);
+    }
+
+    #[test]
+    fn a_recording_is_kept_when_its_new_audio_is_unreadable() {
+        let folder = Folder::new("remix");
+        let video = folder.movie(MOVIE);
+        let voice = folder.0.join("voice.mp4");
+        std::fs::write(&voice, &MOVIE[..MOVIE.len() / 2]).unwrap();
+        let placed = [Placed {
+            kind: crate::sideaudio::Source::Mic,
+            path: voice,
+            offset: 0.0,
+        }];
+        assert!(remix_audio(&video, &placed, 1.0, 1.0).is_err());
+        assert_eq!(std::fs::read(&video).unwrap(), MOVIE);
+        assert_eq!(folder.files(), ["recording.mp4", "voice.mp4"]);
     }
 }
