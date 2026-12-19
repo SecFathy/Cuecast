@@ -1417,6 +1417,37 @@ fn mix_side(
     r
 }
 
+const VOICE_IN_PROJECT: &str = "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it.";
+const VOICE_IN_FILE: &str = "The microphone audio couldn’t be added to the video. It was saved as a separate audio file in your recordings folder.";
+
+/// Moves microphone recordings that are in neither the video nor its project to
+/// visible files next to the recording. Returns whether any was kept.
+fn keep_voice(files: &[PathBuf], video: &Path) -> bool {
+    let item = project::dir_of(video).unwrap_or_else(|| video.to_path_buf());
+    let title = project::title_of(&item);
+    let mut kept = false;
+    for f in files.iter().filter(|f| media::has_audio(f)) {
+        let moved = [item.as_path(), f.as_path()].into_iter().any(|beside| {
+            let mut n = 1;
+            let mut dest = beside.with_file_name(format!("{title} (microphone).m4a"));
+            while dest.exists() {
+                n += 1;
+                dest = beside.with_file_name(format!("{title} (microphone {n}).m4a"));
+            }
+            match std::fs::rename(f, &dest) {
+                Ok(()) => media::make_visible(&dest),
+                Err(e) => {
+                    log::error!("microphone recording not moved: {e}");
+                    return false;
+                }
+            }
+            true
+        });
+        kept |= moved;
+    }
+    kept
+}
+
 fn finalize_session(
     app: &AppHandle,
     (path, segments, cuts): (PathBuf, Vec<PathBuf>, Vec<Option<f64>>),
@@ -1447,6 +1478,9 @@ fn finalize_session(
             // Where each segment's separately recorded audio sits on its timeline.
             let mut placed: Vec<Option<Vec<media::Placed>>> = vec![None; segments.len()];
             let mut mic_missing = false;
+            let mut mic_kept = false;
+            let mut stray_voice: Vec<PathBuf> = Vec::new();
+            let mut unmixed_voice: Vec<PathBuf> = Vec::new();
             if !discard {
                 let _ = app.emit("recording-state", json!({ "state": "processing" }));
                 for (i, seg) in segments.iter().enumerate() {
@@ -1482,6 +1516,9 @@ fn finalize_session(
                         Ok(pl) => pl,
                         Err(e) => {
                             log::warn!("separate audio of part {}: {e}", i + 1);
+                            if side.mic_own {
+                                stray_voice.extend(side.mic.iter().map(|t| t.path.clone()));
+                            }
                             continue;
                         }
                     };
@@ -1500,7 +1537,8 @@ fn finalize_session(
                                 log::error!("audio mix: {e}");
                                 mic_missing |= side.mic_own;
                                 let msg = if side.mic_own {
-                                    "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it."
+                                    unmixed_voice.extend(side.mic.iter().map(|t| t.path.clone()));
+                                    i18n::tr(VOICE_IN_PROJECT)
                                 } else {
                                     "The volume settings couldn’t be applied, so the recording uses the original audio levels."
                                 };
@@ -1557,6 +1595,7 @@ fn finalize_session(
                         // lined up with the joined video, for exporting with other volumes.
                         let mut files: [Option<String>; 2] = [None, None];
                         let mut complete = true;
+                        let mixable = !mic_missing || media::reads_to_end(&path);
                         if let Some(dir) = &project_dir {
                             for (k, kind) in [sideaudio::Source::Mic, sideaudio::Source::System]
                                 .into_iter()
@@ -1592,7 +1631,15 @@ fn finalize_session(
                                 } else {
                                     project::SYSTEM_FILE
                                 };
-                                match media::join_stem(&parts, &dir.join(name)) {
+                                let file = dir.join(name);
+                                let joined = media::join_stem(&parts, &file).and_then(|_| {
+                                    if !mic_missing || (mixable && media::reads_to_end(&file)) {
+                                        return Ok(());
+                                    }
+                                    let _ = std::fs::remove_file(&file);
+                                    Err("it can't be mixed into the video".into())
+                                });
+                                match joined {
                                     Ok(()) => files[k] = Some(name.to_string()),
                                     Err(e) => {
                                         complete = false;
@@ -1603,6 +1650,7 @@ fn finalize_session(
                         }
                         let meta = media::video_meta(&path);
                         let [mic_file, sys_file] = files;
+                        mic_kept = mic_file.is_some();
                         project::update(&path, |p| {
                             p.state = "ready".into();
                             p.microphone = mic_file;
@@ -1632,6 +1680,12 @@ fn finalize_session(
                         "The recording file couldn’t be completed and may not play.".into(),
                     );
                 }
+            }
+            if !mic_kept {
+                stray_voice.append(&mut unmixed_voice);
+            }
+            if keep_voice(&stray_voice, &path) {
+                *capture::lock(&WARNING) = Some(i18n::tr(VOICE_IN_FILE).into());
             }
             for side in sides.iter().flatten() {
                 for f in side.files() {
@@ -1883,6 +1937,51 @@ fn recover_orphans(app: &AppHandle) {
     }
 }
 
+/// Saves the microphone of recovered parts that couldn't be mixed as the
+/// project's microphone track, silent where the video already has the voice.
+/// `unmixed`: index of the part, microphone file, its offset and its volume.
+fn keep_voice_in_project(
+    dir: &Path,
+    video: &Path,
+    spans: &[(usize, f64)],
+    unmixed: &[(usize, PathBuf, f64, f64)],
+) -> bool {
+    let is_main = project::load_or_guess(dir).is_some_and(|p| dir.join(&p.video) == video);
+    if !project::is_project_dir(dir)
+        || !is_main
+        || unmixed
+            .iter()
+            .any(|(i, f, _, _)| !media::has_audio(f) || !spans.iter().any(|(n, _)| n == i))
+    {
+        return false;
+    }
+    let parts: Vec<(Option<(PathBuf, f64)>, f64)> = spans
+        .iter()
+        .map(|(n, length)| {
+            let voice = unmixed.iter().find(|(i, ..)| i == n);
+            (voice.map(|(_, f, offset, _)| (f.clone(), *offset)), *length)
+        })
+        .collect();
+    if !media::reads_to_end(video) {
+        return false;
+    }
+    let file = dir.join(project::MIC_FILE);
+    if let Err(e) = media::join_stem(&parts, &file) {
+        log::warn!("recovery: microphone not kept in the project: {e}");
+        return false;
+    }
+    if !media::reads_to_end(&file) {
+        let _ = std::fs::remove_file(&file);
+        return false;
+    }
+    project::update(video, |p| {
+        p.microphone = Some(project::MIC_FILE.into());
+        p.mic_missing_in_video = true;
+        p.mic_volume = unmixed[0].3;
+    });
+    true
+}
+
 /// Recovers the recordings left in one folder; returns (recovered, lost).
 fn recover_in(dir: &Path) -> (usize, usize) {
     let dir = dir.to_path_buf();
@@ -1968,15 +2067,27 @@ fn recover_in(dir: &Path) -> (usize, usize) {
             continue;
         }
         // Parts whose voice is only in Cuecast's own microphone recording.
-        for seg in &good {
+        let mut unmixed: Vec<(usize, PathBuf, f64, f64)> = Vec::new();
+        for (i, seg) in good.iter().enumerate() {
             let Some((side, sys_gain, mic_gain)) = sideaudio::load_note(seg) else {
                 continue;
             };
-            let mixed = media::align_side(seg, &side)
-                .and_then(|mut pl| mix_side(seg, &side, &mut pl, sys_gain, mic_gain));
+            let mut offset = None;
+            let mixed = media::align_side(seg, &side).and_then(|mut pl| {
+                offset = pl
+                    .iter()
+                    .find(|p| p.kind == sideaudio::Source::Mic)
+                    .map(|p| p.offset);
+                mix_side(seg, &side, &mut pl, sys_gain, mic_gain)
+            });
             match mixed {
                 Ok(()) => log::info!("recovery: microphone restored"),
-                Err(e) => log::warn!("recovery: microphone: {e}"),
+                Err(e) => {
+                    log::warn!("recovery: microphone: {e}");
+                    if let Some(mic) = side.mic {
+                        unmixed.push((i, mic.path, offset.unwrap_or(0.0), mic_gain));
+                    }
+                }
             }
         }
         let mut target = dir.join(&final_name);
@@ -1993,8 +2104,20 @@ fn recover_in(dir: &Path) -> (usize, usize) {
                 .to_string();
             target = dir.join(format!("{stem} (recovered).{ext}"));
         }
-        if let Err(e) = media::finalize_segments_cut(&good, &good_cuts, &target) {
+        let joined = media::finalize_segments_cut(&good, &good_cuts, &target);
+        if let Err(e) = &joined {
             log::warn!("recovery join: {e}");
+        }
+        if !unmixed.is_empty() {
+            let spans = joined.unwrap_or_default();
+            if keep_voice_in_project(&dir, &target, &spans, &unmixed) {
+                add_notice(i18n::tr(VOICE_IN_PROJECT).into());
+            } else {
+                let files: Vec<PathBuf> = unmixed.into_iter().map(|u| u.1).collect();
+                if keep_voice(&files, &target) {
+                    add_notice(i18n::tr(VOICE_IN_FILE).into());
+                }
+            }
         }
         media::make_visible(&target);
         recovered += 1;
@@ -3543,4 +3666,79 @@ fn main() {
         RunEvent::Exit => desktop::restore_icons(),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    const MOVIE: &[u8] = include_bytes!("../tests/fixtures/two-audio-tracks.mp4");
+
+    fn recover(name: &str, video: &[u8], voice: &[u8]) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("cuecast-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let recording = project::create(&root, "mp4").unwrap();
+        let dir = recording.parent().unwrap().to_path_buf();
+        std::fs::write(dir.join(".recording.part1.mp4"), video).unwrap();
+        std::fs::write(dir.join(".recording.part1.ownmic.m4a"), voice).unwrap();
+        let note = json!({
+            "video_origin": 0.0,
+            "mic": { "file": ".recording.part1.ownmic.m4a", "origin": 0.0 },
+        });
+        std::fs::write(dir.join(".recording.part1.side.json"), note.to_string()).unwrap();
+        assert_eq!(recover_in(&dir), (1, 0));
+        assert!(recording.exists());
+        assert!(!dir.join(".recording.part1.ownmic.m4a").exists());
+        (root, dir)
+    }
+
+    #[test]
+    fn recovery_mixes_the_voice_into_a_readable_video() {
+        let (root, dir) = recover("recover-whole", MOVIE, MOVIE);
+        let p = project::load(&dir).unwrap();
+        assert!(!p.mic_missing_in_video && p.microphone.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn assert_kept_as_file((root, dir): (PathBuf, PathBuf), voice: &[u8]) {
+        let p = project::load(&dir).unwrap();
+        assert!(!p.mic_missing_in_video && p.microphone.is_none());
+        assert!(!dir.join(project::MIC_FILE).exists());
+        let title = project::title_of(&dir);
+        let kept = root.join(format!("{title} (microphone).m4a"));
+        assert!(std::fs::read(kept).unwrap() == voice);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_keeps_the_voice_of_a_cut_video_as_a_file() {
+        let cut = &MOVIE[..MOVIE.len() / 2];
+        assert_kept_as_file(recover("recover-cut-video", cut, MOVIE), MOVIE);
+    }
+
+    #[test]
+    fn recovery_keeps_a_damaged_voice_as_a_file() {
+        let cut = &MOVIE[..MOVIE.len() / 2];
+        assert_kept_as_file(recover("recover-cut-voice", MOVIE, cut), cut);
+
+        let mut zeroed = MOVIE.to_vec();
+        let end = zeroed.len();
+        zeroed[end - end / 5..].fill(0);
+        assert_kept_as_file(recover("recover-zeroed-voice", MOVIE, &zeroed), &zeroed);
+    }
+
+    #[test]
+    fn a_readable_voice_is_kept_in_the_project() {
+        let (root, dir) = recover("keep-in-project", MOVIE, MOVIE);
+        let video = dir.join("recording.mp4");
+        let voice = root.join("voice.m4a");
+        std::fs::write(&voice, MOVIE).unwrap();
+        let unmixed = [(0, voice, 0.0, 0.5)];
+        assert!(keep_voice_in_project(&dir, &video, &[(0, 10.0)], &unmixed));
+        let p = project::load(&dir).unwrap();
+        assert!(p.mic_missing_in_video && p.mic_volume == 0.5);
+        assert!(media::reads_to_end(&dir.join(p.microphone.unwrap())));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -178,8 +178,13 @@ impl Reached {
         f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Uses the movie's own timeline, like [`last_frame_start`], and skips the
+    /// empty buffers a reader adds at the end.
     fn note(&self, buf: &CMSampleBuffer) {
-        let at = unsafe { buf.presentation_time_stamp().seconds() };
+        if unsafe { buf.num_samples() } == 0 {
+            return;
+        }
+        let at = unsafe { buf.output_presentation_time_stamp().seconds() };
         self.0.store(
             self.get().max(at).to_bits(),
             std::sync::atomic::Ordering::Relaxed,
@@ -193,7 +198,7 @@ impl Reached {
         let Some(last) = (unsafe { last_frame_start(track) }) else {
             return false;
         };
-        let short = last - self.get() > 0.5;
+        let short = last - self.get() > 0.25;
         if short {
             log::error!("video stopped at {:.2} s of {last:.2} s", self.get());
         }
@@ -1066,6 +1071,61 @@ pub fn playable_seconds(path: &Path) -> f64 {
         } else {
             0.0
         }
+    }
+}
+
+/// Whether an export could copy the video and mix the audio of `path` in full.
+pub fn reads_to_end(path: &Path) -> bool {
+    unsafe {
+        let asset = AVURLAsset::URLAssetWithURL_options(&file_url(path), None);
+        let (Some(video_type), Some(audio_type)) = (AVMediaTypeVideo, AVMediaTypeAudio) else {
+            return false;
+        };
+        let drain = |out: &AVAssetReaderOutput, reached: &Reached| {
+            let Ok(reader) = AVAssetReader::assetReaderWithAsset_error(&asset) else {
+                return false;
+            };
+            reader.addOutput(out);
+            if !reader.startReading() {
+                return false;
+            }
+            while let Some(buf) = out.copyNextSampleBuffer() {
+                reached.note(&buf);
+            }
+            !stopped_early(&reader)
+        };
+        let video = asset.tracksWithMediaType(video_type).firstObject();
+        let audio = asset.tracksWithMediaType(audio_type);
+        if video.is_none() && audio.count() == 0 {
+            return false;
+        }
+        if let Some(track) = video {
+            let out = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                &track, None,
+            );
+            out.setAlwaysCopiesSampleData(false);
+            let reached = Reached::default();
+            if !drain(&out, &reached) || reached.short_of(&track) {
+                return false;
+            }
+        }
+        if audio.count() == 0 {
+            return true;
+        }
+        let pcm = settings_dict(&[(AVFormatIDKey, num_u32(u32::from_be_bytes(*b"lpcm")))]);
+        let out =
+            AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
+                &audio,
+                Some(&pcm),
+            );
+        drain(&out, &Reached::default())
+    }
+}
+
+pub fn has_audio(path: &Path) -> bool {
+    unsafe {
+        let asset = AVURLAsset::URLAssetWithURL_options(&file_url(path), None);
+        AVMediaTypeAudio.is_some_and(|t| asset.tracksWithMediaType(t).count() > 0)
     }
 }
 
