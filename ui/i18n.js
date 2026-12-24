@@ -1,5 +1,144 @@
 (() => {
+  // Messages from the app itself (errors and notices); {x} stands for a part that changes.
+  const ERRORS = {
+    '{keys} is used by macOS. Choose another shortcut.': 'يستخدم macOS الاختصار {keys}. اختر اختصارًا آخر.',
+    '{keys} is already used for “{action}”.': 'الاختصار {keys} مستخدم بالفعل من أجل “{action}”.',
+    '{keys} is already used by another app. Choose another shortcut.': 'الاختصار {keys} مستخدم بالفعل في تطبيق آخر. اختر اختصارًا آخر.',
+    'Window not found': 'لم يُعثر على النافذة',
+    'Display not found': 'لم يُعثر على الشاشة',
+    'No display found': 'لم يُعثر على أي شاشة',
+    'No window selected': 'لم تُحدَّد أي نافذة',
+    'The selected window is no longer on screen': 'لم تعد النافذة المحددة ظاهرة على الشاشة',
+    'The recording is stopping': 'يجري إيقاف التسجيل',
+    'Already paused': 'التسجيل متوقف مؤقتًا بالفعل',
+    'A recording is already in progress': 'يوجد تسجيل جارٍ بالفعل',
+    'The recording has no video': 'لا يحتوي التسجيل على فيديو',
+    'These video settings aren’t supported': 'إعدادات الفيديو هذه غير مدعومة',
+    'Could not read the recording': 'تعذّرت قراءة التسجيل',
+    'Saving the video failed: {msg}': 'فشل حفظ الفيديو: {msg}',
+    'macOS stopped the recording (for example the Mac went to sleep, the screen was locked or a display was disconnected). Everything recorded up to that point was saved.': 'أوقف macOS التسجيل (مثلًا لأن الـMac دخل في وضع السكون أو قُفلت الشاشة أو فُصلت شاشة). حُفظ كل ما سُجّل حتى تلك اللحظة.',
+    'Cuecast can’t save to “{dir}”. The folder may be on a disconnected drive or read-only. Choose another folder in Settings.': 'لا يستطيع Cuecast الحفظ في “{dir}”. قد يكون المجلد على قرص مفصول أو للقراءة فقط. اختر مجلدًا آخر من الإعدادات.',
+    'There’s only {n} GB free on the disk where recordings are saved. Free up some space (at least 2 GB) and try again.': 'لا يتوفر سوى {n} غيغابايت على القرص الذي تُحفظ عليه التسجيلات. وفّر بعض المساحة (2 غيغابايت على الأقل) ثم حاول مرة أخرى.',
+    'Cuecast has to stay in the menu bar or in the Dock.': 'يجب أن يبقى Cuecast في شريط القائمة أو في الـDock.',
+    'Cuecast is quitting.': 'يجري إنهاء Cuecast.',
+    'Cuecast is still saving the previous recording. Try again in a moment.': 'لا يزال Cuecast يحفظ التسجيل السابق. حاول مرة أخرى بعد قليل.',
+    'Cuecast is already recording': 'Cuecast يسجّل بالفعل',
+    'Not recording': 'لا يوجد تسجيل جارٍ',
+    'Something went wrong while starting the recording. Please try again.': 'حدث خطأ أثناء بدء التسجيل. حاول مرة أخرى.',
+    'Cuecast needs Screen Recording permission. Enable it in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Cuecast.': 'يحتاج Cuecast إلى إذن تسجيل الشاشة. فعّله من إعدادات النظام ← الخصوصية والأمن ← تسجيل الشاشة وصوت النظام، ثم أنهِ Cuecast وافتحه من جديد.',
+    'Your disk is almost full, so Cuecast stopped the recording to keep it safe. Everything up to that point was saved.': 'القرص شبه ممتلئ، لذلك أوقف Cuecast التسجيل للحفاظ عليه. حُفظ كل ما سُجّل حتى تلك اللحظة.',
+    'The recording is already being saved.': 'يجري حفظ التسجيل بالفعل.',
+    'A part of this recording couldn’t be saved, so it is missing from the video.': 'تعذّر حفظ جزء من هذا التسجيل، لذلك لا يظهر في الفيديو.',
+    'A part of this recording was damaged, so it is missing from the video. The damaged file was moved to the Trash.': 'تلف جزء من هذا التسجيل، لذلك لا يظهر في الفيديو. نُقل الملف التالف إلى سلة المهملات.',
+    'The volume settings couldn’t be applied, so the recording uses the original audio levels.': 'تعذّر تطبيق إعدادات مستوى الصوت، لذلك يستخدم التسجيل المستويات الأصلية.',
+    'There wasn’t enough free disk space to join the paused parts, so each part was saved as a separate file.': 'لم تكفِ المساحة الفارغة على القرص لدمج الأجزاء المتوقفة مؤقتًا، لذلك حُفظ كل جزء في ملف منفصل.',
+    '{e}. Each part was saved as a separate file.': '{e}. حُفظ كل جزء في ملف منفصل.',
+    'The recording file couldn’t be completed and may not play.': 'تعذّر إكمال ملف التسجيل وقد لا يعمل.',
+    'Something went wrong while saving the recording. Its files are still in the recordings folder.': 'حدث خطأ أثناء حفظ التسجيل. لا تزال ملفاته في مجلد التسجيلات.',
+    'Cuecast closed unexpectedly last time. {n} recording was recovered and saved to your Library.': 'أُغلق Cuecast فجأة في المرة السابقة. استُعيد {n} تسجيل وحُفظ في مكتبتك.',
+    'Cuecast closed unexpectedly last time. {n} recordings were recovered and saved to your Library.': 'أُغلق Cuecast فجأة في المرة السابقة. استُعيدت {n} من التسجيلات وحُفظت في مكتبتك.',
+    'Cuecast closed unexpectedly last time. {n} recording was recovered and saved to your Library (the last few seconds before the crash couldn’t be saved).': 'أُغلق Cuecast فجأة في المرة السابقة. استُعيد {n} تسجيل وحُفظ في مكتبتك (تعذّر حفظ الثواني الأخيرة قبل الإغلاق).',
+    'Cuecast closed unexpectedly last time. {n} recordings were recovered and saved to your Library (the last few seconds before the crash couldn’t be saved).': 'أُغلق Cuecast فجأة في المرة السابقة. استُعيدت {n} من التسجيلات وحُفظت في مكتبتك (تعذّر حفظ الثواني الأخيرة قبل الإغلاق).',
+    'Cuecast closed unexpectedly while recording last time, and that recording couldn’t be saved. The damaged file was moved to the Trash.': 'أُغلق Cuecast فجأة أثناء التسجيل في المرة السابقة، وتعذّر حفظ ذلك التسجيل. نُقل الملف التالف إلى سلة المهملات.',
+    'Your settings file was damaged, so defaults were restored. A copy was kept at {path}': 'كان ملف الإعدادات تالفًا، لذلك أُعيدت الإعدادات الافتراضية. حُفظت نسخة منه في {path}',
+    'Finish the recording first — exporting uses the same video encoder.': 'أنهِ التسجيل أولًا؛ فالتصدير يستخدم مُرمّز الفيديو نفسه.',
+    'Exports are saved as .mp4 or .mov files.': 'تُحفظ الملفات المصدَّرة بصيغة ‎.mp4 أو ‎.mov.',
+    'Choose a place outside the project to save the video.': 'اختر مكانًا خارج المشروع لحفظ الفيديو.',
+    'Choose a folder to save the video in.': 'اختر مجلدًا لحفظ الفيديو فيه.',
+    'Couldn’t create the folder: {e}': 'تعذّر إنشاء المجلد: {e}',
+    'Unknown quality': 'جودة غير معروفة',
+    'There isn’t enough free disk space there to export this video.': 'لا توجد مساحة فارغة كافية هناك لتصدير هذا الفيديو.',
+    'Another export is already saving to this file. Wait for it to finish, or choose another name.': 'هناك تصدير آخر يحفظ في هذا الملف. انتظر حتى ينتهي أو اختر اسمًا آخر.',
+    'That video no longer exists.': 'لم يعد هذا الفيديو موجودًا.',
+    'That recording no longer exists.': 'لم يعد هذا التسجيل موجودًا.',
+    'Only recordings in your recordings folder can be opened here.': 'لا يمكن هنا فتح إلا التسجيلات الموجودة في مجلد التسجيلات.',
+    'To export this project, move it into your recordings folder (Settings → Recordings folder) first.': 'لتصدير هذا المشروع، انقله أولًا إلى مجلد التسجيلات (الإعدادات ← مجلد التسجيلات).',
+    'Screen Recording permission was denied. Allow Cuecast in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Cuecast.': 'رُفض إذن تسجيل الشاشة. اسمح لـ Cuecast من إعدادات النظام ← الخصوصية والأمن ← تسجيل الشاشة وصوت النظام، ثم افتح Cuecast من جديد.',
+    'The window or display being recorded is no longer available.': 'لم تعد النافذة أو الشاشة التي يجري تسجيلها متاحة.',
+    'System audio couldn’t be started. Try turning “System audio” off.': 'تعذّر تشغيل صوت النظام. جرّب إيقاف “صوت النظام”.',
+    'The microphone couldn’t be started. It may be unplugged, in use, or blocked in System Settings.': 'تعذّر تشغيل الميكروفون. قد يكون مفصولًا أو مستخدمًا أو محظورًا في إعدادات النظام.',
+    'Timed out while reading shareable content. Is Screen Recording permission granted?': 'استغرقت قراءة الشاشات والنوافذ وقتًا طويلًا. هل مُنح إذن تسجيل الشاشة؟',
+    'Starting the recording took too long. Please try again.': 'استغرق بدء التسجيل وقتًا طويلًا. حاول مرة أخرى.',
+    'The microphone couldn’t be started, so this recording has no microphone audio. Check that it’s plugged in and allowed in System Settings.': 'تعذّر تشغيل الميكروفون، لذلك لا يحتوي هذا التسجيل على صوته. تأكد من توصيله والسماح به في إعدادات النظام.',
+    'Nothing was recorded (the recording is empty).': 'لم يُسجَّل شيء (التسجيل فارغ).',
+    'Cuecast was closed before this finished. Press Retry to continue.': 'أُغلق Cuecast قبل أن ينتهي هذا. اضغط «إعادة المحاولة» للمتابعة.',
+    'Enter a course name.': 'أدخل اسم الدورة.',
+    'Enter a tutorial name.': 'أدخل اسم الدرس.',
+    'That course name is too long.': 'اسم الدورة طويل جدًا.',
+    'That tutorial name is too long.': 'اسم الدرس طويل جدًا.',
+    'Google Drive is busy. Try again in a moment.': 'Google Drive مشغول. حاول مرة أخرى بعد قليل.',
+    'Google Drive’s upload limit for today has been reached. Press Retry tomorrow.': 'بلغتَ حد الرفع اليومي إلى Google Drive. اضغط «إعادة المحاولة» غدًا.',
+    'Your organization’s Google settings don’t allow this app to upload to Drive.': 'إعدادات Google في مؤسستك لا تسمح لهذا التطبيق بالرفع إلى Drive.',
+    'There isn’t enough space left in this Google Drive.': 'لا توجد مساحة كافية في Google Drive هذا.',
+    'The Google Drive API isn’t turned on for your Google client. Enable it in Google Cloud, then retry.': 'واجهة Google Drive API غير مفعّلة لعميل Google الخاص بك. فعّلها في Google Cloud ثم أعد المحاولة.',
+    'You don’t have permission to add files to this folder.': 'ليس لديك إذن لإضافة ملفات إلى هذا المجلد.',
+    'The course folder can’t be opened. It may have been deleted, or Cuecast needs permission again. Edit the course, choose the folder again, then retry.': 'تعذّر فتح مجلد الدورة. ربما حُذف، أو يحتاج Cuecast إلى الإذن من جديد. عدّل الدورة واختر المجلد مرة أخرى ثم أعد المحاولة.',
+    'Google Drive refused the upload (error {status}).': 'رفض Google Drive الرفع (الخطأ {status}).',
+    'Your Google sign-in has expired. Sign in again in Courses, then press Retry.': 'انتهت صلاحية تسجيل الدخول إلى Google. سجّل الدخول من جديد في «الدورات» ثم اضغط «إعادة المحاولة».',
+    'Google didn’t say which account was used.': 'لم يحدد Google الحساب المستخدَم.',
+    'No folder was chosen. Select a folder in the Google Drive window, then press Select.': 'لم يُختر أي مجلد. حدد مجلدًا في نافذة Google Drive ثم اضغط «تحديد».',
+    'That’s a file. Choose a folder instead.': 'هذا ملف. اختر مجلدًا بدلًا منه.',
+    'You can view that folder but not add files to it. Choose another folder.': 'يمكنك عرض هذا المجلد لكن لا يمكنك إضافة ملفات إليه. اختر مجلدًا آخر.',
+    'This tutorial is already being uploaded.': 'يجري رفع هذا الدرس بالفعل.',
+    'That tutorial no longer exists.': 'لم يعد هذا الدرس موجودًا.',
+    'That Google Drive folder can’t be used. Choose it again.': 'لا يمكن استخدام مجلد Google Drive هذا. اختره من جديد.',
+    'You already have a course with this name.': 'لديك بالفعل دورة بهذا الاسم.',
+    'That course no longer exists.': 'لم تعد هذه الدورة موجودة.',
+    '“{course}” already has a tutorial called “{name}”. Choose another name.': 'تحتوي “{course}” بالفعل على درس باسم “{name}”. اختر اسمًا آخر.',
+    'Sign in with Google and choose a Drive folder for this course first.': 'سجّل الدخول باستخدام Google واختر مجلد Drive لهذه الدورة أولًا.',
+    'That isn’t in Google Drive yet.': 'هذا غير موجود في Google Drive بعد.',
+    'The exported video is no longer on this Mac.': 'لم يعد الفيديو المصدَّر موجودًا على هذا الـMac.',
+    'That isn’t a Google client file. Download the JSON of your “Desktop app” client and choose it here.': 'هذا ليس ملف عميل Google. نزّل ملف JSON الخاص بعميل “Desktop app” واختره هنا.',
+    'This file is for a “Web application” client. Create a “Desktop app” client instead.': 'هذا الملف لعميل من نوع “Web application”. أنشئ عميلًا من نوع “Desktop app” بدلًا منه.',
+    'Set up Google Drive first.': 'أعدّ Google Drive أولًا.',
+    'Couldn’t reach Google. Check your internet connection and try again.': 'تعذّر الوصول إلى Google. تحقق من اتصالك بالإنترنت وحاول مرة أخرى.',
+    'Your Google sign-in has expired. Sign in again.': 'انتهت صلاحية تسجيل الدخول إلى Google. سجّل الدخول من جديد.',
+    'Google’s answer couldn’t be read.': 'تعذّرت قراءة ردّ Google.',
+    'Google is busy. Try again in a moment.': 'Google مشغول. حاول مرة أخرى بعد قليل.',
+    'Google refused the sign-in. Check the Google client file.': 'رفض Google تسجيل الدخول. تحقق من ملف عميل Google.',
+    'Couldn’t open your web browser.': 'تعذّر فتح متصفح الويب.',
+    'Google took too long to answer. Please try again.': 'استغرق Google وقتًا طويلًا للرد. حاول مرة أخرى.',
+    'That file can’t be opened.': 'تعذّر فتح هذا الملف.',
+    'That isn’t a Google client file.': 'هذا ليس ملف عميل Google.',
+    'Google couldn’t complete the sign-in ({e}).': 'تعذّر على Google إكمال تسجيل الدخول ({e}).',
+    'Google didn’t accept the sign-in. Check the Google client file, then try again.': 'لم يقبل Google تسجيل الدخول. تحقق من ملف عميل Google ثم حاول مرة أخرى.',
+    'Some permissions weren’t allowed. Sign in again and allow everything Cuecast asks for.': 'لم يُسمح ببعض الأذونات. سجّل الدخول من جديد واسمح بكل ما يطلبه Cuecast.',
+    'Google didn’t allow Cuecast to stay signed in. Please try again.': 'لم يسمح Google ببقاء Cuecast مسجّل الدخول. حاول مرة أخرى.',
+    'Google sent an unexpected upload address, so Cuecast stopped.': 'أرسل Google عنوان رفع غير متوقع، لذلك توقف Cuecast.',
+    'The exported video no longer exists. Press Retry to export it again.': 'لم يعد الفيديو المصدَّر موجودًا. اضغط «إعادة المحاولة» لتصديره من جديد.',
+    'The exported video is empty.': 'الفيديو المصدَّر فارغ.',
+    'Couldn’t read the exported video: {e}': 'تعذّرت قراءة الفيديو المصدَّر: {e}',
+    'The upload isn’t moving forward. Try again later.': 'الرفع لا يتقدم. حاول مرة أخرى لاحقًا.',
+    'Google may already have this video, but Cuecast couldn’t confirm it. Check YouTube Studio or the Drive folder. If it isn’t there, remove it from the list and upload it again.': 'ربما وصل هذا الفيديو إلى Google بالفعل، لكن تعذّر على Cuecast التأكد. تحقق من YouTube Studio أو مجلد Drive. إن لم تجده هناك فأزله من القائمة وارفعه من جديد.',
+    'Google stopped the upload. Try again later.': 'أوقف Google الرفع. حاول مرة أخرى لاحقًا.',
+    'YouTube’s sign-in for this channel has expired. Sign in again, then press Retry.': 'انتهت صلاحية تسجيل الدخول إلى YouTube لهذه القناة. سجّل الدخول من جديد ثم اضغط «إعادة المحاولة».',
+    'YouTube is busy. Try again in a moment.': 'YouTube مشغول. حاول مرة أخرى بعد قليل.',
+    'This channel has reached YouTube’s upload limit for now. Try again tomorrow.': 'بلغت هذه القناة حد الرفع في YouTube حاليًا. حاول مرة أخرى غدًا.',
+    'Your Google client has reached YouTube’s daily limit. It resets at midnight Pacific Time.': 'بلغ عميل Google الخاص بك الحد اليومي في YouTube. يُعاد ضبطه عند منتصف الليل بتوقيت المحيط الهادئ.',
+    'The YouTube Data API isn’t turned on for your Google client. Enable it in Google Cloud, then retry.': 'واجهة YouTube Data API غير مفعّلة لعميل Google الخاص بك. فعّلها في Google Cloud ثم أعد المحاولة.',
+    'YouTube didn’t accept the title.': 'لم يقبل YouTube العنوان.',
+    'YouTube didn’t accept the description.': 'لم يقبل YouTube الوصف.',
+    'YouTube doesn’t allow this channel to upload. Check the channel in YouTube Studio.': 'لا يسمح YouTube لهذه القناة بالرفع. تحقق من القناة في YouTube Studio.',
+    'YouTube refused the request (error {status}).': 'رفض YouTube الطلب (الخطأ {status}).',
+    'This Google account has no YouTube channel. Create one on YouTube, then try again.': 'لا توجد قناة YouTube لحساب Google هذا. أنشئ قناة على YouTube ثم حاول مرة أخرى.',
+    'Enter a title.': 'أدخل عنوانًا.',
+    'The title is too long. YouTube allows 100 characters.': 'العنوان طويل جدًا. يسمح YouTube بـ 100 حرف.',
+    'The description is too long for YouTube. Make it shorter (letters other than English count double).': 'الوصف أطول مما يسمح به YouTube. اختصره (الحروف غير الإنجليزية تُحسب مرتين).',
+    'YouTube doesn’t allow < or > in the title or description.': 'لا يسمح YouTube باستخدام < أو > في العنوان أو الوصف.',
+    'That video is no longer listed.': 'لم يعد هذا الفيديو في القائمة.',
+    'This video is already being uploaded.': 'يجري رفع هذا الفيديو بالفعل.',
+    'Choose who can watch the video.': 'اختر من يمكنه مشاهدة الفيديو.',
+    'Choose a YouTube channel.': 'اختر قناة YouTube.',
+    'This video’s channel was removed from Cuecast. Add it again, then retry.': 'أُزيلت قناة هذا الفيديو من Cuecast. أضفها من جديد ثم أعد المحاولة.',
+    'That video isn’t on YouTube yet.': 'هذا الفيديو ليس على YouTube بعد.',
+    'The {keys} shortcut is used by another app, so it won’t start recordings. Choose another one in Settings → Keyboard shortcuts, or use the Record button or the menu bar icon.': 'الاختصار {keys} مستخدم في تطبيق آخر، لذلك لن يبدأ التسجيل به. اختر اختصارًا آخر من الإعدادات ← اختصارات لوحة المفاتيح، أو استخدم زر التسجيل أو أيقونة شريط القائمة.',
+    'That key can’t be used for a shortcut.': 'لا يمكن استخدام هذا المفتاح في اختصار.',
+    'Include ⌘, ⌃ or ⌥ (or use a function key), so the shortcut doesn’t get in the way of typing.': 'أضف ⌘ أو ⌃ أو ⌥ (أو استخدم مفتاح وظائف) حتى لا يعيق الاختصار الكتابة.',
+    'You can have up to {n} profiles.': 'يمكنك إنشاء {n} ملفًا شخصيًا كحد أقصى.',
+  };
   const AR = {
+    'QuickTime movie': 'فيلم QuickTime',
+    'Your settings couldn’t be saved. Check that your disk isn’t full.': 'تعذّر حفظ إعداداتك. تأكد من أن القرص غير ممتلئ.',
     'General': 'عام',
     'Open at login': 'الفتح عند تسجيل الدخول',
     'Opens hidden when you log in to your Mac': 'يُفتح مخفيًا عند تسجيل الدخول إلى الـMac',
@@ -338,7 +477,7 @@
     'Acknowledgements': 'شكر وتقدير',
     'Open-source software used by Cuecast': 'البرمجيات مفتوحة المصدر التي يستخدمها Cuecast',
     'View': 'عرض',
-    'Cuecast 1.0 · Built with Rust, Tauri & ScreenCaptureKit': 'Cuecast 1.0 · مبني باستخدام Rust وTauri وScreenCaptureKit',
+    'Built with Rust, Tauri & ScreenCaptureKit': 'مبني باستخدام Rust وTauri وScreenCaptureKit',
     'Record tutorials and keep them together by course.': 'سجّل الدروس ونظّمها حسب الدورة.',
     'New course': 'دورة جديدة',
     'Edit course': 'تعديل الدورة',
@@ -572,6 +711,26 @@
     return s;
   }
 
+  // Errors arrive from the app in English. The ones with changing parts ({x}) are
+  // matched as patterns. Unknown ones, such as macOS's own messages, stay as they are.
+  let patterns = null;
+  function trError(e) {
+    const s = String(e ?? '');
+    if (lang !== 'ar' || !s) return s;
+    if (Object.hasOwn(ERRORS, s)) return ERRORS[s];
+    if (Object.hasOwn(AR, s)) return AR[s];
+    patterns ||= Object.keys(ERRORS).filter((k) => k.includes('{')).map((k) => ({
+      names: [...k.matchAll(/\{(\w+)\}/g)].map((m) => m[1]),
+      re: new RegExp('^' + k.split(/\{\w+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+?)') + '$', 's'),
+      ar: ERRORS[k],
+    }));
+    for (const p of patterns) {
+      const m = p.re.exec(s);
+      if (m) return p.ar.replace(/\{(\w+)\}/g, (all, k) => (p.names.includes(k) ? ltr(trError(m[p.names.indexOf(k) + 1])) : all));
+    }
+    return s;
+  }
+
   const ltr = (s) => (lang === 'ar' ? '⁦' + s + '⁩' : String(s));
 
   const texts = [];
@@ -625,6 +784,7 @@
   }
 
   window.tr = tr;
+  window.trError = trError;
   window.I18N = {
     get lang() { return lang; },
     get locale() { return lang === 'ar' ? 'ar-u-nu-latn' : undefined; },

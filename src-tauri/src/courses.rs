@@ -463,7 +463,14 @@ fn upload_tutorial(
             },
             remember: &|session| {
                 change(app, |s| {
-                    if let Some(t) = find(s, course, tutorial) {
+                    // The course folder was changed meanwhile: this upload belongs to
+                    // the old one, and must not be continued in its place.
+                    let same = s.courses.iter().any(|c| {
+                        c.id == course
+                            && c.folder.id == folder.id
+                            && c.folder.account == folder.account
+                    });
+                    if let Some(t) = find(s, course, tutorial).filter(|_| same) {
                         t.session = session.into();
                         t.size = size;
                     }

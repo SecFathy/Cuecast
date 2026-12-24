@@ -467,18 +467,80 @@ pub enum Step {
     Fail(Fail),
 }
 
-/// Sends `body` (a piece, or nothing to ask how far the upload got).
-fn put(session: &str, token: &str, range: String, body: Vec<u8>, explain: Explain) -> Step {
+/// A piece of the video that stops being sent when the upload is cancelled.
+struct Piece {
+    data: std::io::Cursor<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Read for Piece {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other(CANCELLED));
+        }
+        self.data.read(buf)
+    }
+}
+
+/// Sends `body` (a piece, or nothing to ask how far the upload got). Cancelling
+/// doesn't wait for a connection that no longer answers.
+fn put(
+    session: &str,
+    token: &str,
+    range: String,
+    body: Vec<u8>,
+    explain: Explain,
+    cancel: &AtomicBool,
+) -> Step {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (session, token, stop2) = (session.to_string(), token.to_string(), stop.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(put_now(&session, &token, range, body, explain, stop2));
+    });
+    let mut cancelled: Option<Instant> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(step) => return step,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Step::Fail(Fail::Temporary(OFFLINE.into()))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if cancel.load(Ordering::SeqCst) {
+            stop.store(true, Ordering::SeqCst);
+            // A moment for an answer that is already on its way.
+            if cancelled.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
+                return Step::Fail(Fail::Final(CANCELLED.into()));
+            }
+        }
+    }
+}
+
+fn put_now(
+    session: &str,
+    token: &str,
+    range: String,
+    body: Vec<u8>,
+    explain: Explain,
+    stop: Arc<AtomicBool>,
+) -> Step {
     let client = match http() {
         Ok(c) => c,
         Err(e) => return Step::Fail(Fail::Final(e)),
     };
+    let length = body.len() as u64;
     let sent = client
         .put(session)
         .bearer_auth(token)
         .header("Content-Range", range)
-        .header("Content-Length", body.len())
-        .body(body)
+        .body(reqwest::blocking::Body::sized(
+            Piece {
+                data: std::io::Cursor::new(body),
+                stop,
+            },
+            length,
+        ))
         .send();
     let Ok(r) = sent else {
         return Step::Fail(Fail::Temporary(OFFLINE.into()));
@@ -916,6 +978,7 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                         format!("bytes {at}-{}/{total}", at + len - 1),
                         buf,
                         u.explain,
+                        cancel,
                     )
                 }
                 _ => put(
@@ -924,6 +987,7 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                     format!("bytes */{total}"),
                     Vec::new(),
                     u.explain,
+                    cancel,
                 ),
             },
         };

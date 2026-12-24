@@ -69,6 +69,8 @@ struct Writer {
     rate: f64,
     /// Host-clock time (s) up to which audio has been written.
     next: f64,
+    /// Time (s) lost bit by bit because the device's clock runs a little slow.
+    slip: f64,
 }
 
 struct Entry {
@@ -356,6 +358,9 @@ pub fn on_buffer(stream: usize, src: Source, buf: &CMSampleBuffer) {
 /// Shortest hole (s) that is filled with silence: just under the smallest
 /// buffer a microphone delivers.
 const HOLE: f64 = 0.010;
+/// A device clock that runs slow adds up to this much (s) before it is made up
+/// for. Below it, a silence would be easier to hear than the difference.
+const SLIP: f64 = 0.040;
 
 /// Writes `buf` at its own time. The writer simply joins the buffers it gets, so
 /// a missing one (busy encoder, device hiccup) would make everything after it
@@ -364,8 +369,19 @@ unsafe fn append(w: &mut Writer, buf: &CMSampleBuffer) -> bool {
     if w.writer.status() != AVAssetWriterStatus::Writing {
         return false;
     }
-    let hole = buf.presentation_time_stamp().seconds() - w.next;
-    if hole > HOLE {
+    let at = buf.presentation_time_stamp().seconds();
+    let mut hole = at - w.next;
+    if hole <= HOLE {
+        // Not a missing buffer, only the clocks drifting apart.
+        w.slip += hole;
+        w.next = at;
+        hole = 0.0;
+        if w.slip > SLIP {
+            hole = std::mem::take(&mut w.slip);
+            w.next -= hole;
+        }
+    }
+    if hole > 0.0 {
         let mut missing = (hole * w.rate).round() as usize;
         log::info!("side audio: {:.0} ms missing, kept in time", hole * 1000.0);
         while missing > 0 {
@@ -510,6 +526,7 @@ unsafe fn create_writer(path: &Path, buf: &CMSampleBuffer) -> Result<Writer, Str
         origin: pts.seconds(),
         rate,
         next: pts.seconds(),
+        slip: 0.0,
     })
 }
 
@@ -784,6 +801,16 @@ mod tests {
                 .collect();
             pcm_buffer(&fmt, &bytes, N, 50.0 + k as f64 * 0.01, 48_000.0).unwrap()
         };
+        let drifting = |k: usize| {
+            let bytes: Vec<u8> = (0..2 * N)
+                .flat_map(|i| {
+                    let n = if separate { i % N } else { i / 2 };
+                    let x = std::f32::consts::TAU * 1500.0 * n as f32 / 48_000.0;
+                    (x.sin() * 0.7).to_ne_bytes()
+                })
+                .collect();
+            pcm_buffer(&fmt, &bytes, N, 50.0 + k as f64 * 0.01001, 48_000.0).unwrap()
+        };
         let path = std::env::temp_dir().join(format!(
             "cuecast-hole-{}-{separate}.m4a",
             std::process::id()
@@ -797,6 +824,21 @@ mod tests {
         }
         finish(&w.writer, &w.input);
         let (first, samples) = crate::media::read_pcm(&path, 0.0, 5.0).unwrap();
+        // A clock 0.1% slow: 15 ms over 1.5 s must not put silence into the sound.
+        let mut w = create_writer(&path, &drifting(0)).unwrap();
+        for k in 0..150 {
+            while !w.input.isReadyForMoreMediaData() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(append(&mut w, &drifting(k)));
+        }
+        finish(&w.writer, &w.input);
+        let (_, steady) = crate::media::read_pcm(&path, 0.0, 5.0).unwrap();
+        let quiet = steady[4800..67_200]
+            .chunks(240)
+            .filter(|c| c.iter().all(|s| s.abs() < 0.05))
+            .count();
+        assert_eq!(quiet, 0, "silence was put into the sound");
         let _ = std::fs::remove_file(&path);
         let at = samples.iter().position(|s| s.abs() > 0.2).unwrap() as f64 / 48_000.0 + first;
         assert!((at - 1.0).abs() < 0.003, "burst at {at}");

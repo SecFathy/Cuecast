@@ -14,6 +14,7 @@ let prompterPlaying = false;
 let lastErrorShown = '';
 let reachedRecording = false;
 function showError(msg, prefix = '') {
+  msg = trError(msg);
   if (!msg || msg === lastErrorShown) return;
   lastErrorShown = msg;
   toast(prefix + msg, 'err', 8000);
@@ -532,7 +533,7 @@ function renderArea() {
     $('#pickArea').innerHTML = icon('crop') + tr('Select area on screen');
   }
 }
-$('#pickArea').onclick = () => invoke('select_area', { displayId: areaDisplayId() ?? null }).catch((e) => toast(String(e), 'err'));
+$('#pickArea').onclick = () => invoke('select_area', { displayId: areaDisplayId() ?? null }).catch((e) => toast(trError(e), 'err'));
 
 // ------------------------------------------------------------------ camera
 function renderCameraOptions(persist = true) {
@@ -563,7 +564,11 @@ $('#camEnabled').onchange = async (e) => {
   try {
     if (on) await invoke('open_camera'); else await invoke('close_camera');
     syncLive(true); // the bubble is a new window: include it
-  } catch (err) { toast(String(err), 'err'); }
+  } catch (err) {
+    toast(trError(err), 'err');
+    // No bubble was opened (a recording started without the camera is running).
+    if (on) { await save({ camera_enabled: false }); paintCamEnabled(); }
+  }
 };
 
 // ------------------------------------------------------------------ microphone + meter
@@ -682,15 +687,22 @@ window.addEventListener('blur', () => { if (!meterTimer) stopMeter(); });
 window.addEventListener('focus', () => startMeter(false));
 window.addEventListener('resize', drawMicWave);
 // A microphone or camera was plugged in or out: refresh the lists and the meter.
-navigator.mediaDevices?.addEventListener('devicechange', debounce(async () => {
-  if (state !== 'idle') return;
-  try { devices = await invoke('list_devices'); } catch { return; }
+async function refreshDevices() {
+  if (!booted || state !== 'idle') return;
+  let now;
+  try { now = await invoke('list_devices'); } catch { return; }
+  if (state !== 'idle' || JSON.stringify(now) === JSON.stringify(devices)) return;
+  devices = now;
   renderMics();
   renderCameraOptions();
   renderVolumes();
   renderSummary();
   if (!meter.id) startMeter(false);
-}, 600));
+}
+navigator.mediaDevices?.addEventListener('devicechange', debounce(refreshDevices, 600));
+// This page doesn't use the camera or microphone itself, so WebKit may not report
+// changes to it: look again whenever the window is used.
+window.addEventListener('focus', refreshDevices);
 $('#micTest').onclick = () => (meter.id ? stopMeter() : startMeter(true));
 
 function renderMics(persist = true) {
@@ -802,6 +814,7 @@ async function startRecordingInner() {
     await surface(); go('settings');
     return fail(tr('Cuecast needs Screen Recording permission. Allow it in System Settings, then quit and reopen Cuecast.'));
   }
+  await refreshDevices(); // a microphone unplugged since the last look
   // Re-check sources so a closed window or unplugged display is caught before the countdown.
   await loadSources();
   if (S.mode === 'window' && !sources.windows.find((w) => w.id === S.window_id)) {
@@ -913,23 +926,33 @@ function waitForPrompter(ms = 2000) {
     let unlisten = null;
     const done = () => { clearTimeout(t); if (unlisten) unlisten(); resolve(); };
     const t = setTimeout(done, ms);
-    window.__TAURI__.event.once('prompter-ready', done).then((u) => (unlisten = u));
+    // A new window says it's ready; one that was only hidden answers right away.
+    Promise.all(['prompter-ready', 'prompter-status'].map((e) => window.__TAURI__.event.once(e, done)))
+      .then((u) => { unlisten = () => u.forEach((f) => f()); });
   });
 }
+let prompterStarting = false;
 $('#tpPlay').onclick = async () => {
-  await flushText();
-  const status = await invoke('recording_status');
-  if (!status.prompter_open) {
-    const ready = waitForPrompter();
-    await invoke('open_prompter');
-    await ready;
-  }
-  invoke('prompter_control', { action: 'toggle' });
+  if (prompterStarting) return; // a second click would stop it again
+  prompterStarting = true;
+  try {
+    await flushText();
+    const status = await invoke('recording_status');
+    if (!status.prompter_open) {
+      const ready = waitForPrompter();
+      await invoke('open_prompter');
+      invoke('prompter_control', { action: 'status' });
+      await ready;
+    }
+    await invoke('prompter_control', { action: 'toggle' });
+  } catch (e) { showError(e); } finally { prompterStarting = false; }
 };
 $('#tpRestart').onclick = () => invoke('prompter_control', { action: 'restart' });
 
 // ------------------------------------------------------------------ library
 let libraryGen = 0;
+/** A video was moved or deleted outside Cuecast: say so and redraw the list. */
+const fileGone = (e) => { showError(e); loadLibrary(); };
 async function confirmDialog(message) {
   const d = window.__TAURI__.dialog;
   if (d && d.ask) return d.ask(message, { title: 'Cuecast', kind: 'warning', okLabel: tr('Move to Trash'), cancelLabel: tr('Cancel') });
@@ -955,16 +978,16 @@ async function loadLibrary() {
       </div>
     </div>`).join('');
   $$('[data-open]', grid).forEach((el) => {
-    el.onclick = () => invoke('open_file', { path: files[el.dataset.open].path });
+    el.onclick = () => invoke('open_file', { path: files[el.dataset.open].path }).catch(fileGone);
     el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.onclick(); } };
   });
-  $$('[data-reveal]', grid).forEach((el) => (el.onclick = () => invoke('reveal_file', { path: files[el.dataset.reveal].path })));
+  $$('[data-reveal]', grid).forEach((el) => (el.onclick = () => invoke('reveal_file', { path: files[el.dataset.reveal].path }).catch(fileGone)));
   $$('[data-export]', grid).forEach((el) => (el.onclick = () => openExport(files[el.dataset.export].path)));
   $$('[data-trash]', grid).forEach((el) => (el.onclick = async () => {
     const f = files[el.dataset.trash];
     if (!(await confirmDialog(tr(f.kind === 'project' ? 'Move the project “{name}” (its video and separate audio) to the Trash?' : 'Move “{name}” to the Trash?', { name: f.name })))) return;
     try { await invoke('trash_file', { path: f.path }); toast(tr('Moved to Trash')); loadLibrary(); }
-    catch (e) { toast(String(e), 'err'); }
+    catch (e) { toast(trError(e), 'err'); }
   }));
   const queue = files.map((f, i) => [f, i]);
   const worker = async () => {
@@ -1112,7 +1135,7 @@ $('#outChange').onclick = async () => {
   try {
     if (window.__TAURI__.dialog) dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: S.output_dir, title: tr('Choose recordings folder') });
     else dir = await invoke('plugin:dialog|open', { options: { directory: true, defaultPath: S.output_dir } });
-  } catch (e) { toast(String(e), 'err'); }
+  } catch (e) { toast(trError(e), 'err'); }
   if (dir) { await save({ output_dir: dir }); renderSettings(); toast(tr('Recordings will be saved to {dir}', { dir: I18N.ltr(dir) })); }
 };
 
@@ -1297,7 +1320,7 @@ async function installUpdate() {
     await invoke('install_update', { version: updFound ? updFound.version : null });
   } catch (e) {
     if (String(e) === 'cancelled') hideUpdates();
-    else showUpdates('notInstalled', String(e));
+    else showUpdates('notInstalled', trError(e));
   }
 }
 
@@ -1349,9 +1372,9 @@ async function showDone(path) {
   $('#doneThumb').style.backgroundImage = '';
   $('#doneOverlay').classList.add('show');
   setTimeout(() => $('#doneExport').focus(), 50);
-  $('#doneOpen').onclick = () => invoke('open_file', { path });
+  $('#doneOpen').onclick = () => invoke('open_file', { path }).catch(fileGone);
   $('#doneExport').onclick = () => { $('#doneOverlay').classList.remove('show'); openExport(path); };
-  $('#doneReveal').onclick = () => invoke('reveal_file', { path });
+  $('#doneReveal').onclick = () => invoke('reveal_file', { path }).catch(fileGone);
   const meta = await invoke('recording_meta', { path });
   if (meta.thumbnail) $('#doneThumb').style.backgroundImage = `url(${meta.thumbnail})`;
   const proj = (path.match(/([^/]+)\.cuecast\//) || [])[1];
@@ -1436,16 +1459,19 @@ $('#exClose').onclick = closeExport;
 $('#exGo').onclick = async () => {
   const plan = exp.plan;
   const label = plan.presets.find((p) => p.key === exp.preset)?.label || '';
-  const name = `${plan.title} – ${label}.mp4`.replace(/[/:]/g, '-');
+  // "Original" keeps the kind of file it was recorded as.
+  const mov = exp.preset === 'original' && plan.format === 'mov';
+  const kinds = [{ name: tr('MPEG-4 video'), extensions: ['mp4'] }, { name: tr('QuickTime movie'), extensions: ['mov'] }];
+  const name = `${plan.title} – ${label}.${mov ? 'mov' : 'mp4'}`.replace(/[/:]/g, '-');
   let dest = null;
   try {
     dest = await window.__TAURI__.dialog.save({
       title: tr('Export video'), defaultPath: plan.default_dir + '/' + name,
-      filters: [{ name: tr('MPEG-4 video'), extensions: ['mp4'] }],
+      filters: mov ? kinds.reverse() : kinds,
     });
   } catch (e) { showError(String(e)); return; }
   if (!dest) return;
-  if (!/\.(mp4|mov)$/i.test(dest)) dest += '.mp4';
+  if (!/\.(mp4|mov)$/i.test(dest)) dest += mov ? '.mov' : '.mp4';
   save({ export_preset: exp.preset, export_codec: exp.codec });
   $('#exBar').style.width = '0%'; $('#exPct').textContent = ''; $('#exStatus').textContent = tr('Exporting…');
   exportView('run');
@@ -1498,8 +1524,8 @@ function onExportDone(p) {
   $('#exBar').style.width = '100%';
   const file = p.path.split('/').pop();
   $('#exDoneMsg').textContent = tr('Exported “{file}”.', { file });
-  $('#exOpen').onclick = () => invoke('open_export', { path: p.path, reveal: false });
-  $('#exReveal').onclick = () => invoke('open_export', { path: p.path, reveal: true });
+  $('#exOpen').onclick = () => invoke('open_export', { path: p.path, reveal: false }).catch(fileGone);
+  $('#exReveal').onclick = () => invoke('open_export', { path: p.path, reveal: true }).catch(fileGone);
   exportView('done');
   setTimeout(() => $('#exReveal').focus(), 50);
 }
@@ -1520,8 +1546,10 @@ listen('recording-state', (e) => {
     else if (p.cancelled) toast(tr('Recording cancelled'));
     reachedRecording = false;
     loadLibrary();
+    refreshDevices(); // what was plugged in or out while recording
   }
 });
+listen('settings-not-saved', () => showError(tr('Your settings couldn’t be saved. Check that your disk isn’t full.')));
 listen('shortcut-start', () => startRecording());
 // Claude (through Settings → Claude) asks to start, change settings or show a page.
 listen('mcp-start', async (e) => {
@@ -1641,7 +1669,7 @@ async function applyShortcut(action, accel) {
     scMessage(sc.label ? tr('Saved: {keys}', { keys: I18N.ltr(sc.label) }) : tr('Shortcut turned off.'), true);
   } catch (err) {
     // Stay in listening mode so another combination can be tried.
-    scMessage(String(err));
+    scMessage(trError(err));
     if (scListening && scListening.action === action) scListening.button.innerHTML = `${tr('Try another')}<span class="hint">${tr('esc cancels')}</span>`;
   }
 }
@@ -1768,7 +1796,7 @@ I18N.onChange(() => {
     startMeter(false);
     checkUpdatesQuietly();
     setTimeout(async () => {
-      for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);
+      for (const n of await invoke('take_notices').catch(() => [])) toast(trError(n), 'err', 9000);
       loadLibrary();
     }, 1500);
     if (S.camera_enabled) invoke('open_camera').catch(() => {}).then(() => syncLive(true));

@@ -1314,8 +1314,12 @@ pub fn finalize_segments_cut(
     }
     let parts: Vec<&PathBuf> = pairs.iter().map(|(p, _)| *p).collect();
     let cleanup = || {
-        for p in segments {
-            let _ = std::fs::remove_file(p);
+        for (i, p) in segments.iter().enumerate() {
+            if indexed.contains(&i) {
+                let _ = std::fs::remove_file(p);
+            } else {
+                drop_damaged(p, out);
+            }
         }
     };
     match parts.len() {
@@ -1348,8 +1352,30 @@ pub fn finalize_segments_cut(
     }
 }
 
+/// Removes a part that can't be played. One with something in it goes to the Trash
+/// under a readable name, and the user is told: a repair tool may still save it.
+fn drop_damaged(part: &Path, out: &Path) {
+    if std::fs::metadata(part).map(|m| m.len()).unwrap_or(0) < 100_000 {
+        let _ = std::fs::remove_file(part);
+        return;
+    }
+    log::error!("damaged part moved to the Trash: {}", part.display());
+    let ext = part.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let item = crate::project::dir_of(out).unwrap_or_else(|| out.to_path_buf());
+    let named = part.with_file_name(format!(
+        "{} (damaged part).{ext}",
+        crate::project::title_of(&item)
+    ));
+    let file = match std::fs::rename(part, &named) {
+        Ok(()) => named,
+        Err(_) => part.to_path_buf(),
+    };
+    let _ = crate::native::move_to_trash(&file.to_string_lossy());
+    let _ = crate::capture::lock(&crate::WARNING).get_or_insert(crate::PART_DAMAGED.into());
+}
+
 /// Saves each playable segment as its own visible file: `out`, `out (part 2)`, …
-/// Unplayable segments are removed.
+/// Unplayable segments are removed (to the Trash when there is something in them).
 pub fn keep_parts(segments: &[PathBuf], out: &Path) {
     let stem = out
         .file_stem()
@@ -1364,7 +1390,7 @@ pub fn keep_parts(segments: &[PathBuf], out: &Path) {
     let mut n = 0;
     for p in segments {
         if !usable(p) {
-            let _ = std::fs::remove_file(p);
+            drop_damaged(p, out);
             continue;
         }
         n += 1;

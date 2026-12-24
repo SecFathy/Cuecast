@@ -18,6 +18,22 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 - Separately kept microphone and system audio stay in time when some audio is missing, for example after a device hiccup. Everything after the gap used to play too early.
 - An export no longer reports success with a shortened video when the recording can't be read to the end, for example because its disk was disconnected. Cuecast now shows an error and keeps any earlier export. Mixing the audio while saving a recording has the same check, so it can't replace the recording with a shortened copy. (Abdelrahman Mohamed)
 - When the microphone audio can't be added to the video, while saving or after a crash, it is kept in the project or as a separate audio file in the recordings folder instead of being deleted. (Abdelrahman Mohamed)
+- Files of your own in the recordings folder with names such as "Song.mixing.wav" are no longer deleted when Cuecast opens. Only Cuecast's own unfinished files are.
+- Quitting while a video is being exported asks first, and leaves no hidden unfinished files behind. If Cuecast is force-quit, they are removed the next time it opens.
+- If a part of a recording can't be saved, Cuecast says so, and a damaged part goes to the Trash instead of being deleted. A slow disk gets more time to finish the last part.
+- Cancelling at the very end of the countdown always cancels, and starting with the shortcut closes the area selector instead of recording under it.
+- A camera that starts late is kept in time with the voice too, and a camera turned off stays available when the recorded window moves to another screen.
+- Tiny silences are no longer added to the separate audio when the microphone's clock runs slightly slow.
+- "Original" exports of MOV recordings are saved as MOV, or properly converted when you choose MP4.
+- Cancelling an upload no longer waits for a connection that has stopped answering, and changing a course's folder can't send an upload to the old one.
+- AI apps can no longer pick the wrong YouTube channel when two have the same name.
+- Errors and notices from recording, exporting, Google Drive and YouTube are shown in Arabic when Cuecast is in Arabic.
+- Microphones and cameras plugged in or out while recording show up in the lists afterwards.
+- The teleprompter's Play button starts right away when the teleprompter was hidden, and a second click no longer stops it.
+- Opening a video that was moved or deleted shows a message, a camera that can't be turned on switches back off, closing the course form no longer stops another Google sign-in, and Cuecast says so when settings can't be saved.
+- The install script no longer waits for the helper that AI apps use.
+- Cuecast no longer says Screen Recording is denied when macOS refuses for a moment although it is allowed.
+- Updates must be signed for the exact version they claim to be.
 
 ## 1.0.1 (2026-12-17)
 

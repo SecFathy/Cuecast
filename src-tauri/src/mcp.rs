@@ -946,16 +946,7 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             let kids = a["made_for_kids"].as_bool().ok_or(
                 "\"made_for_kids\" is required: ask the user whether the video is made for kids.",
             )?;
-            let want = str_arg(a, "channel")?;
-            let yt = crate::youtube::youtube_state();
-            let channel = yt["channels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|c| c["id"] == want || c["title"].as_str().is_some_and(|t| t.eq_ignore_ascii_case(want)) || c["handle"] == want)
-                .and_then(|c| c["id"].as_str())
-                .ok_or("That channel isn't signed in. Use list_youtube, or youtube_add_channel to add it.")?
-                .to_string();
+            let channel = channel_id(&crate::youtube::youtube_state(), str_arg(a, "channel")?)?;
             let args = json!({
                 "path": str_arg(a, "path")?, "preset": quality_arg(a)?, "hevc": a["hevc"] == true,
                 "mic_volume": volume(a, "mic_volume")?, "system_volume": volume(a, "system_volume")?,
@@ -1067,21 +1058,7 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
         }
         "youtube_remove_channel" => {
             let want = str_arg(a, "channel")?;
-            let yt = crate::youtube::youtube_state();
-            let id = yt["channels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|c| {
-                    c["id"] == want
-                        || c["title"]
-                            .as_str()
-                            .is_some_and(|t| t.eq_ignore_ascii_case(want))
-                        || c["handle"] == want
-                })
-                .and_then(|c| c["id"].as_str())
-                .ok_or("That channel isn't signed in. Use list_youtube.")?
-                .to_string();
+            let id = channel_id(&crate::youtube::youtube_state(), want)?;
             block(crate::youtube::youtube_remove_channel(app.clone(), id))?;
             text("The channel was removed from Cuecast. Its videos stay on YouTube.")
         }
@@ -1234,17 +1211,52 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                         "A recording is still being saved or recorded. Stop it first.".into(),
                     );
                 }
+                if crate::exporting() {
+                    return Err(
+                        "A video is being exported. Wait for it, or cancel it first.".into(),
+                    );
+                }
                 later(app, crate::relaunch);
                 text("Restarting Cuecast. This connection ends; the next tool call reconnects.")
             }
             "quit" => {
                 later(app, |app| crate::graceful_quit(&app));
-                text("Quitting Cuecast, after saving any recording. This connection ends.")
+                text("Quitting Cuecast, after saving any recording. A running export is cancelled. This connection ends.")
             }
             _ => Err("Unknown action.".into()),
         },
         _ => Err(format!("Unknown tool: {name}")),
     }
+}
+
+/// The signed-in YouTube channel meant by `want`: its id, its handle, or its name
+/// when only one channel has that name.
+fn channel_id(yt: &Value, want: &str) -> Result<String, String> {
+    let all: Vec<&Value> = yt["channels"].as_array().into_iter().flatten().collect();
+    let by = |key: &str| {
+        all.iter()
+            .filter(|c| {
+                c[key]
+                    .as_str()
+                    .is_some_and(|v| v == want || (key != "id" && v.eq_ignore_ascii_case(want)))
+            })
+            .filter_map(|c| c["id"].as_str())
+            .collect::<Vec<_>>()
+    };
+    for key in ["id", "handle", "title"] {
+        match by(key).as_slice() {
+            [] => {}
+            [one] => return Ok(one.to_string()),
+            many => {
+                return Err(format!(
+                    "{} channels are called “{want}”. Use the channel's id: {}.",
+                    many.len(),
+                    many.join(", ")
+                ))
+            }
+        }
+    }
+    Err("That channel isn't signed in. Use list_youtube, or youtube_add_channel to add it.".into())
 }
 
 /// Runs `f` after this answer is sent: for actions that end the connection.
@@ -1962,5 +1974,23 @@ mod tests {
         ] {
             assert!(check_settings(&bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_name_is_never_guessed() {
+        let yt = json!({ "channels": [
+            { "id": "UC1", "title": "Lessons", "handle": "@one" },
+            { "id": "UC2", "title": "lessons", "handle": "@two" },
+            { "id": "UC3", "title": "UC1", "handle": "" },
+        ]});
+        assert_eq!(channel_id(&yt, "UC1").unwrap(), "UC1");
+        assert_eq!(channel_id(&yt, "@TWO").unwrap(), "UC2");
+        assert!(channel_id(&yt, "Lessons").unwrap_err().contains("UC2"));
+        assert!(channel_id(&yt, "other").is_err());
     }
 }

@@ -84,7 +84,7 @@ function lessonRow(c, t, i) {
   const busy = t.status in LESSON_STATUS;
   if (!busy || t.status === 'waiting') courseProgress.delete(t.id);
   const pc = Math.round((courseProgress.get(t.id) || 0) * 100) + '%';
-  const sub = t.status === 'failed' ? `<span class="bad">${esc(t.error)}</span>`
+  const sub = t.status === 'failed' ? `<span class="bad">${esc(trError(t.error))}</span>`
     : t.status === 'done' ? tr('In Google Drive · {size}', { size: fmtSize(t.size) })
     : t.status === 'saved' ? tr('On this Mac · {size}', { size: fmtSize(t.size) })
     : `${tr(LESSON_STATUS[t.status])}${t.status === 'waiting' ? '' : ` <span class="pct">${pc}</span>`}`;
@@ -183,7 +183,8 @@ function courseFinish(path) {
 
 // ------------------------------------------------------------------ new / edit course
 const hideCourseOverlays = () => {
-  if ($('#courseForm').classList.contains('show')) invoke('course_pick_cancel');
+  // Only this form's own folder choice, never a sign-in started elsewhere.
+  if ($('#courseForm').classList.contains('show') && editCourse?.picking) invoke('course_pick_cancel');
   ['#courseForm', '#coursePicker', '#lessonOverlay', '#googleSetup'].forEach((o) => $(o).classList.remove('show'));
 };
 function openCourseForm(c) {
@@ -219,7 +220,7 @@ $('#cfPick').onclick = async () => {
     form.folder = await invoke('course_pick_folder', { account: form.folder?.account || courses.accounts[0] || null });
     if (form === editCourse && !$('#cfName').value.trim()) $('#cfName').value = form.folder.name;
   } catch (e) {
-    if (form === editCourse && String(e) !== 'cancelled') $('#cfError').textContent = String(e);
+    if (form === editCourse && String(e) !== 'cancelled') $('#cfError').textContent = trError(e);
   }
   form.picking = false;
   if (form === editCourse) paintCourseFolder();
@@ -233,7 +234,7 @@ $('#cfSave').onclick = async () => {
     const added = editCourse.folder && editCourse.folder.id !== before;
     hideCourseOverlays();
     if (added) await offerUpload(id);
-  } catch (e) { $('#cfError').textContent = String(e); }
+  } catch (e) { $('#cfError').textContent = trError(e); }
 };
 /// A course just got a Drive folder: its earlier tutorials can go there too.
 async function offerUpload(id) {
@@ -287,7 +288,7 @@ $('#lsGo').onclick = async () => {
     save({ course_preset: preset });
     hideCourseOverlays();
     go('courses');
-  } catch (e) { $('#lsError').textContent = String(e); }
+  } catch (e) { $('#lsError').textContent = trError(e); }
   $('#lsGo').disabled = false;
 };
 $('#lsName').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && !$('#lsGo').disabled) $('#lsGo').click(); };

@@ -118,7 +118,9 @@
       s.getVideoTracks().forEach((t) => (t.onmute = () => { if (stream === s) cameraMuted(s); }));
       // Only a frame that is really on screen counts as a picture.
       v.requestVideoFrameCallback(() => { if (stream === s) live(); });
-      await v.play().catch(() => {});
+      // Not awaited: it may never answer when the camera is taken away again, which
+      // would block opening it once more.
+      v.play().catch(() => {});
     } catch (e) {
       if (off || opening !== wanted || stream) return; // superseded: a newer camera is in charge
       document.getElementById('ph').style.display = 'grid';

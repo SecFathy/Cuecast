@@ -139,7 +139,14 @@ choose_destination() {
   dest="$dest_dir/Cuecast.app"
 }
 
-cuecast_running() { pgrep -u "$(id -u)" -xq cuecast; }
+# The app itself, not the "cuecast --mcp" helpers that AI apps keep running.
+cuecast_running() {
+  local pid
+  for pid in $(pgrep -u "$(id -u)" -x cuecast); do
+    [[ "$(ps -o args= -p "$pid" 2>/dev/null)" == *" --mcp"* ]] || return 0
+  done
+  return 1
+}
 
 quit_running_cuecast() {
   cuecast_running || return 0

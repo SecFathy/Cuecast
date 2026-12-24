@@ -92,6 +92,11 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Another profile is being applied. Try again in a moment." => {
             "يجري تطبيق ملف شخصي آخر. حاول مرة أخرى بعد قليل."
         }
+        "A video is still being exported. If you quit now, the export is cancelled." => {
+            "لا يزال تصدير فيديو جاريًا. إذا أنهيت التطبيق الآن فسيُلغى التصدير."
+        }
+        "Quit" => "إنهاء",
+        "Keep Exporting" => "متابعة التصدير",
         "Check for Updates…" => "البحث عن تحديثات…",
         "About Cuecast" => "حول Cuecast",
         "Settings…" => "الإعدادات…",
@@ -162,6 +167,9 @@ mod tests {
             "Finish the recording before changing profiles.",
             "That profile no longer exists.",
             "Another profile is being applied. Try again in a moment.",
+            "A video is still being exported. If you quit now, the export is cancelled.",
+            "Quit",
+            "Keep Exporting",
             "Check for Updates…",
             "About Cuecast",
             "Settings…",

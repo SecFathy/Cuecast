@@ -44,13 +44,15 @@ fn err_code(err: *mut NSError) -> isize {
     }
 }
 
+/// ScreenCaptureKit error code: Screen Recording isn't allowed.
+const ERR_DENIED: isize = -3801;
 /// ScreenCaptureKit error code: the microphone could not be started.
 const ERR_MIC_START: isize = -3820;
 
 /// Plain-language messages for the ScreenCaptureKit errors a teacher can hit.
 pub fn friendly_error(code: isize, msg: String) -> String {
     match code {
-        -3801 => "Screen Recording permission was denied. Allow Cuecast in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Cuecast.".into(),
+        ERR_DENIED => "Screen Recording permission was denied. Allow Cuecast in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Cuecast.".into(),
         -3815 => "The window or display being recorded is no longer available.".into(),
         -3818 => "System audio couldn’t be started. Try turning “System audio” off.".into(),
         -3820 => "The microphone couldn’t be started. It may be unplugged, in use, or blocked in System Settings.".into(),
@@ -194,12 +196,29 @@ pub(crate) fn shareable_content() -> Result<Retained<SCShareableContent>, String
 }
 
 fn shareable_content_with(on_screen_only: bool) -> Result<Retained<SCShareableContent>, String> {
-    let (tx, rx) = mpsc::channel::<Result<SendBox<Retained<SCShareableContent>>, String>>();
+    let mut tries = 0;
+    loop {
+        match read_content(on_screen_only) {
+            // macOS now and then says "denied" for a moment although it is allowed
+            // (seen with several apps asking at once). Really denied fails at once.
+            Err((ERR_DENIED, _)) if tries < 4 && crate::media::permissions().screen => {
+                tries += 1;
+                log::warn!("screen list refused although it is allowed; trying again");
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            r => return r.map_err(|(_, message)| message),
+        }
+    }
+}
+
+fn read_content(on_screen_only: bool) -> Result<Retained<SCShareableContent>, (isize, String)> {
+    let (tx, rx) =
+        mpsc::channel::<Result<SendBox<Retained<SCShareableContent>>, (isize, String)>>();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         let res = match unsafe { Retained::retain(content) } {
             Some(c) => Ok(SendBox(c)),
-            None => Err(err_text(err)),
+            None => Err((err_code(err), err_text(err))),
         };
         if let Some(tx) = tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = tx.send(res);
@@ -213,10 +232,11 @@ fn shareable_content_with(on_screen_only: bool) -> Result<Retained<SCShareableCo
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Ok(c)) => Ok(c.0),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(
+        Err(_) => Err((
+            0,
             "Timed out while reading shareable content. Is Screen Recording permission granted?"
                 .into(),
-        ),
+        )),
     }
 }
 
@@ -757,7 +777,15 @@ pub fn follow_tick() -> Option<(f64, f64)> {
         }
         if disp.displayID() != f.display_id {
             let mut list = vec![win.clone()];
-            if let Some(cam) = windows.iter().find(|w| w.windowID() == f.camera_id) {
+            // The bubble may be hidden now (camera off) and shown again later: keep it.
+            let cam = windows
+                .iter()
+                .find(|w| w.windowID() == f.camera_id)
+                .or_else(|| {
+                    let all = shareable_content_with(false).ok()?;
+                    all.windows().iter().find(|w| w.windowID() == f.camera_id)
+                });
+            if let Some(cam) = cam {
                 list.push(cam);
             }
             let filter = SCContentFilter::initWithDisplay_includingWindows(
@@ -783,6 +811,21 @@ pub fn follow_tick() -> Option<(f64, f64)> {
             wf.origin.x - f.frame.origin.x,
             wf.origin.y - f.frame.origin.y,
         ))
+    }
+}
+
+/// The file being recorded now (or last, while stopping).
+pub fn last_segment() -> Option<PathBuf> {
+    lock(&SESSION)
+        .as_ref()
+        .and_then(|s| s.0.segments.last().cloned())
+}
+
+/// Tells the user that a part of the recording is missing.
+fn part_lost(seconds: f64) {
+    log::error!("a part of {seconds:.1} s could not be written");
+    if seconds > 1.0 {
+        let _ = lock(&crate::WARNING).get_or_insert(crate::PART_LOST.into());
     }
 }
 
@@ -1108,10 +1151,15 @@ pub fn rotate() -> Result<(), String> {
             s.output = Some(new.clone());
         }
         // Stopping the old stream closes the old chunk's file.
+        let length = secs(old.recordedDuration());
         let _ = old_stream.removeRecordingOutput_error(&old);
-        if rx.recv_timeout(Duration::from_secs(15)).is_err() {
-            lock(&SEGMENT_DONE).take();
-            log::warn!("previous chunk did not report back in time");
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(true) => {}
+            Ok(false) => part_lost(length),
+            Err(_) => {
+                lock(&SEGMENT_DONE).take();
+                log::warn!("previous chunk did not report back in time");
+            }
         }
         abandon_stream(old_stream);
     }
@@ -1130,28 +1178,31 @@ pub fn pause() -> Result<(), String> {
         return Err("The recording is stopping".into());
     }
     let (tx, rx) = mpsc::channel();
-    let (stream, output) = {
+    let (stream, output, index, length) = {
         let mut guard = SESSION.lock().unwrap_or_else(|p| p.into_inner());
         let s = &mut guard.as_mut().ok_or("Not recording")?.0;
         let output = s.output.take().ok_or("Already paused")?;
-        s.done_secs += secs(unsafe { output.recordedDuration() });
-        crate::sideaudio::end_later(s.segments.len().saturating_sub(1));
-        (s.stream.clone(), output)
+        let length = secs(unsafe { output.recordedDuration() });
+        s.done_secs += length;
+        let index = s.segments.len().saturating_sub(1);
+        (s.stream.clone(), output, index, length)
     };
     // Call into ScreenCaptureKit without holding the session lock.
     *lock(&SEGMENT_DONE) = Some((addr(&output), tx));
     if let Err(e) = unsafe { stream.removeRecordingOutput_error(&output) } {
         lock(&SEGMENT_DONE).take();
         if let Some(s) = SESSION.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-            s.0.done_secs -= secs(unsafe { output.recordedDuration() });
+            s.0.done_secs -= length;
             s.0.output = Some(output);
         }
         return Err(e.localizedDescription().to_string());
     }
+    // Only now: had the pause failed, the recording and its separate audio go on.
+    crate::sideaudio::end_later(index);
     match rx.recv_timeout(Duration::from_secs(15)) {
         Ok(true) => {}
         // The segment failed (e.g. paused right after starting); it is skipped when joining.
-        Ok(false) => log::warn!("a paused segment could not be written; it will be skipped"),
+        Ok(false) => part_lost(length),
         Err(_) => {
             lock(&SEGMENT_DONE).take();
             log::warn!("a paused segment did not report back in time");

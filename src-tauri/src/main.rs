@@ -246,9 +246,9 @@ fn set_settings(app: AppHandle, state: tauri::State<'_, AppState>, patch: Value)
         normalize_presence(&mut s);
         if let Ok(text) = serde_json::to_string_pretty(&*s) {
             // Write-then-rename so a crash mid-write can never corrupt the settings.
-            let tmp = state.settings_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &state.settings_path);
+            if let Err(e) = google::write_private(&state.settings_path, &text) {
+                log::error!("settings not saved: {e}");
+                let _ = app.emit_to("main", "settings-not-saved", ());
             }
         }
         s.clone()
@@ -492,6 +492,9 @@ const CAMERA_READY: u8 = 1;
 const CAMERA_FAILED: u8 = 2;
 /// The current recording shows the camera.
 static CAMERA_IN_VIDEO: AtomicBool = AtomicBool::new(false);
+/// The camera bubble's window is part of the current recording, with or without a
+/// picture so far: a camera that starts late still ends up in the video.
+static BUBBLE_IN_VIDEO: AtomicBool = AtomicBool::new(false);
 /// How much later than the voice the camera picture reaches a recording: the
 /// camera, the bubble and the screen capture each hold a frame for a while.
 /// Measured at 130 to 150 ms with a built-in camera; slightly less is used, since
@@ -506,6 +509,9 @@ fn camera_status(state: String) {
         _ => CAMERA_STARTING,
     };
     CAMERA_STATE.store(s, Ordering::SeqCst);
+    if s == CAMERA_READY && BUBBLE_IN_VIDEO.load(Ordering::SeqCst) {
+        CAMERA_IN_VIDEO.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Waits (briefly) until the camera bubble shows a picture. False if it doesn't.
@@ -1157,6 +1163,15 @@ fn start_flow(app: AppHandle, args: StartArgs) -> Result<String, String> {
                 Err("Something went wrong while starting the recording. Please try again.".into())
             });
     st.busy.store(false, Ordering::SeqCst);
+    // Cancelled while the capture was being set up, after the countdown's last check.
+    // (Quit sets the same flag, but keeps what was recorded.)
+    if result.is_ok()
+        && CANCEL_COUNTDOWN.load(Ordering::SeqCst)
+        && !QUITTING.load(Ordering::SeqCst)
+        && discard_flow(&app, false).is_ok()
+    {
+        return Err(CANCELLED.into());
+    }
     if let Err(e) = &result {
         desktop::restore_icons();
         close_window(&app, "countdown");
@@ -1188,6 +1203,9 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
             return Err("Cuecast needs Screen Recording permission. Enable it in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Cuecast.".into());
         }
         check_output_dir(&app)?;
+        // Started with the shortcut while choosing an area: that window covers the
+        // screen, so it must not stay open under the recording.
+        close_window(&app, "area");
         *capture::lock(&WARNING) = None;
         *st.last_start.lock().unwrap_or_else(|p| p.into_inner()) = Some(args.clone());
         st.discard.store(false, Ordering::SeqCst);
@@ -1234,12 +1252,22 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         } else {
             None
         };
+        if CANCEL_COUNTDOWN.load(Ordering::SeqCst) {
+            return Err(CANCELLED.into());
+        }
         // Every recording is a project (a .cuecast package) holding its video.
         let path = project::create(&output_dir(&app), &args.req.format)?;
         let req = args.req.clone();
+        BUBBLE_IN_VIDEO.store(false, Ordering::SeqCst);
+        CAMERA_IN_VIDEO.store(false, Ordering::SeqCst);
         match capture::start(&req, &path, camera_id) {
             Ok(w) => {
-                CAMERA_IN_VIDEO.store(camera_ready && camera_id.is_some(), Ordering::SeqCst);
+                BUBBLE_IN_VIDEO.store(camera_id.is_some(), Ordering::SeqCst);
+                if camera_id.is_some()
+                    && (camera_ready || CAMERA_STATE.load(Ordering::SeqCst) == CAMERA_READY)
+                {
+                    CAMERA_IN_VIDEO.store(true, Ordering::SeqCst);
+                }
                 if let Some(w) = w {
                     *capture::lock(&WARNING) = Some(w);
                 }
@@ -1398,6 +1426,25 @@ fn spawn_fallback(app: &AppHandle, generation: u64, delay: Duration) {
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(delay);
+        // A slow disk may still be writing the last part: wait while it grows.
+        let size = || {
+            capture::last_segment()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map(|m| m.len())
+        };
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        let mut before = size();
+        while capture::generation() == generation
+            && capture::is_recording()
+            && std::time::Instant::now() < end
+        {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = size();
+            if now == before {
+                break;
+            }
+            before = now;
+        }
         if let Some(session) = capture::take_session_if(generation) {
             log::warn!("recording output did not report back; finalizing anyway");
             finalize_session(&app, session);
@@ -1644,6 +1691,9 @@ fn match_voice_to_camera(
     }
 }
 
+const PART_LOST: &str =
+    "A part of this recording couldn’t be saved, so it is missing from the video.";
+const PART_DAMAGED: &str = "A part of this recording was damaged, so it is missing from the video. The damaged file was moved to the Trash.";
 const VOICE_IN_PROJECT: &str = "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it.";
 const VOICE_IN_FILE: &str = "The microphone audio couldn’t be added to the video. It was saved as a separate audio file in your recordings folder.";
 
@@ -2020,6 +2070,56 @@ fn toggle_recording_from_anywhere(app: &AppHandle) {
 }
 
 /// Quits after the current recording (if any) is safely written to disk.
+/// Whether a video is being exported.
+fn exporting() -> bool {
+    !capture::lock(&EXPORTS).is_empty()
+}
+
+/// Stops the running exports and waits until their unfinished files are gone.
+fn cancel_exports() {
+    for (_, cancel) in capture::lock(&EXPORTS).iter() {
+        cancel.store(true, Ordering::SeqCst);
+    }
+    let end = std::time::Instant::now() + Duration::from_secs(15);
+    while exporting() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Quit chosen by the user: asks first when that would stop an export.
+fn ask_to_quit(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if must_save_before_quit() || !exporting() {
+        return graceful_quit(app);
+    }
+    if QUITTING.load(Ordering::SeqCst) || ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(i18n::tr(
+            "A video is still being exported. If you quit now, the export is cancelled.",
+        ))
+        .title("Cuecast")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            i18n::tr("Quit").into(),
+            i18n::tr("Keep Exporting").into(),
+        ))
+        .show(move |quit| {
+            ASKING.store(false, Ordering::SeqCst);
+            if quit {
+                graceful_quit(&handle);
+            }
+        });
+}
+
+/// Whether quitting has to wait: for a recording, or for the user's answer.
+fn hold_quit() -> bool {
+    must_save_before_quit() || (!EXIT_OK.load(Ordering::SeqCst) && exporting())
+}
+
 fn graceful_quit(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
@@ -2044,6 +2144,7 @@ fn graceful_quit(app: &AppHandle) {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        cancel_exports();
         desktop::restore_icons();
         EXIT_OK.store(true, Ordering::SeqCst);
         app.exit(0);
@@ -2071,9 +2172,9 @@ extern "C" fn should_terminate(
     const TERMINATE_CANCEL: usize = 0;
     const TERMINATE_NOW: usize = 1;
     let intercept = std::panic::catch_unwind(|| {
-        if must_save_before_quit() {
+        if hold_quit() {
             if let Some(app) = APP_HANDLE.get() {
-                graceful_quit(app);
+                ask_to_quit(app);
                 return true;
             }
         }
@@ -2222,12 +2323,30 @@ fn keep_voice_in_project(
     true
 }
 
+/// Whether `name` is a temporary copy that only Cuecast makes: "….mixing.mp4" and
+/// "….joining.mp4" in a project, or next to the hidden parts of a recording. In the
+/// recordings folder itself, the user's own files may have such names.
+fn is_temp_copy(name: &str, in_project: bool) -> bool {
+    let of_part = |stem: &str| {
+        stem.starts_with('.')
+            && stem
+                .rsplit_once(".part")
+                .is_some_and(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    [".mixing.", ".joining."].iter().any(|mark| {
+        name.rsplit_once(mark).is_some_and(|(stem, ext)| {
+            ["mp4", "mov", "m4a"].contains(&ext) && (in_project || of_part(stem))
+        })
+    })
+}
+
 /// Recovers the recordings left in one folder; returns (recovered, lost).
 fn recover_in(dir: &Path) -> (usize, usize) {
     let dir = dir.to_path_buf();
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return (0, 0);
     };
+    let in_project = project::is_project_dir(&dir);
     let mut groups: std::collections::BTreeMap<String, Vec<(usize, PathBuf)>> = Default::default();
     let mut side_files: Vec<PathBuf> = Vec::new();
     for entry in rd.flatten() {
@@ -2239,9 +2358,7 @@ fn recover_in(dir: &Path) -> (usize, usize) {
         if name.ends_with(".cuts.json") {
             continue; // read below, with its chunks
         }
-        if name.contains(".mixing.")
-            || name.contains(".joining.")
-            || name.contains(".exporting.")
+        if is_temp_copy(&name, in_project)
             || name == ".project.json.tmp"
             || name == ".cuecast-write-test"
         {
@@ -2443,10 +2560,7 @@ fn list_recordings(app: AppHandle) -> Vec<RecordingFile> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if !(ext == "mp4" || ext == "mov")
-                || fname.contains(".mixing.")
-                || fname.contains(".joining.")
-            {
+            if !(ext == "mp4" || ext == "mov") || is_temp_copy(&fname, false) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -2569,6 +2683,7 @@ async fn export_plan(app: AppHandle, path: String) -> Result<Value, String> {
         "mic_volume": proj.as_ref().map(|p| p.mic_volume).unwrap_or(1.0),
         "system_volume": proj.as_ref().map(|p| p.system_volume).unwrap_or(1.0),
         "default_dir": exports_dir,
+        "format": if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) { "mov" } else { "mp4" },
         "presets": presets,
     }))
 }
@@ -2589,6 +2704,70 @@ static EXPORTS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 /// Where each running export saves to.
 static EXPORT_DESTS: Mutex<Vec<(u64, PathBuf)>> = Mutex::new(Vec::new());
 
+/// Unfinished files of exports that Cuecast was killed in the middle of.
+static EXPORT_LEFTOVERS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// What the names of an export's temporary files start with.
+fn export_prefix(name: &str, id: u64) -> String {
+    format!(".{name}.exporting-{}-{id}.", std::process::id())
+}
+
+fn export_note(app: &AppHandle) -> PathBuf {
+    app.state::<AppState>()
+        .settings_path
+        .with_file_name("exports-running.json")
+}
+
+/// Notes on disk which temporary files the running exports use, so that exactly
+/// those can be removed at the next launch if Cuecast is killed.
+fn note_exports(app: &AppHandle, dests: &[(u64, PathBuf)]) {
+    let mut list = capture::lock(&EXPORT_LEFTOVERS).clone();
+    list.extend(dests.iter().filter_map(|(id, d)| {
+        let name = d.file_name()?.to_string_lossy();
+        Some((d.parent()?.to_path_buf(), export_prefix(&name, *id)))
+    }));
+    let note = export_note(app);
+    let r = if list.is_empty() {
+        std::fs::remove_file(&note)
+    } else {
+        google::write_private(&note, &json!(list).to_string())
+    };
+    if let Err(e) = r.or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    }) {
+        log::warn!("running exports not noted: {e}");
+    }
+}
+
+fn remove_export_files(dir: &Path, prefix: &str) {
+    // Never anything but the hidden files an export makes.
+    if !prefix.starts_with('.') || !prefix.contains(".exporting-") {
+        return;
+    }
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(prefix) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Removes what exports left behind when Cuecast was killed. A folder that isn't
+/// there (a disconnected disk) is tried again at the next launch.
+fn clean_exports(app: &AppHandle) {
+    let list: Vec<(PathBuf, String)> = std::fs::read_to_string(export_note(app))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let (here, gone): (Vec<_>, Vec<_>) = list.into_iter().partition(|(d, _)| d.is_dir());
+    for (dir, prefix) in &here {
+        remove_export_files(dir, prefix);
+    }
+    let dests = capture::lock(&EXPORT_DESTS);
+    *capture::lock(&EXPORT_LEFTOVERS) = gone;
+    note_exports(app, &dests);
+}
+
 /// Exports a recording at the chosen quality and volumes to `dest`. Runs in the
 /// background; reports "export-progress" and "export-done" events. Returns its id.
 #[tauri::command]
@@ -2608,6 +2787,9 @@ fn start_export(
     cancel: Arc<AtomicBool>,
     hook: Option<ExportHook>,
 ) -> Result<u64, String> {
+    if QUITTING.load(Ordering::SeqCst) {
+        return Err("Cuecast is quitting.".into());
+    }
     if capture::is_recording() {
         return Err("Finish the recording first — exporting uses the same video encoder.".into());
     }
@@ -2644,6 +2826,10 @@ fn start_export(
     std::fs::create_dir_all(&parent).map_err(|e| format!("Couldn’t create the folder: {e}"))?;
 
     let meta = media::video_meta(&src);
+    // Kept as recorded, but in the other kind of file: the tracks are moved over.
+    let other_kind = !src
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(&ext));
     let encoding = if args.preset == "original" {
         None
     } else {
@@ -2693,7 +2879,7 @@ fn start_export(
     // Re-encoding usually halves the size; a copy needs the full size, unless it's a
     // clone on the same disk, which takes no space.
     let need = match (&encoding, &stems) {
-        (None, None) if same_disk(&src, &parent) => 0,
+        (None, None) if !other_kind && same_disk(&src, &parent) => 0,
         (None, _) => size,
         _ => size / 2,
     } + MIN_FREE_BYTES / 2;
@@ -2714,6 +2900,7 @@ fn start_export(
             return Err("Another export is already saving to this file. Wait for it to finish, or choose another name.".into());
         }
         dests.push((id, dest.clone()));
+        note_exports(&app, &dests);
         exports.push((id, cancel.clone()));
     }
     log::info!(
@@ -2727,7 +2914,9 @@ fn start_export(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let tmp = parent.join(format!(".{name}.exporting-{id}.{ext}"));
+        // The temporary file, plus any helper copies AVFoundation puts next to it.
+        let prefix = export_prefix(&name, id);
+        let tmp = parent.join(format!("{prefix}{ext}"));
         let last = Mutex::new(std::time::Instant::now() - Duration::from_secs(1));
         let app2 = app.clone();
         let (on_progress, on_done) = hook.map(|h| (h.progress, h.done)).unzip();
@@ -2744,7 +2933,7 @@ fn start_export(
         };
         let result = match (&encoding, &stems) {
             // Nothing to change: a plain copy is exact and fast.
-            (None, None) => copy_file(&src, &tmp, &cancel, &progress)
+            (None, None) if !other_kind => copy_file(&src, &tmp, &cancel, &progress)
                 .and_then(|_| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())),
             _ => media::convert(&media::Conversion {
                 video: &src,
@@ -2758,17 +2947,13 @@ fn start_export(
                 for_sharing: true,
             }),
         };
-        // The temporary file, plus any helper copies AVFoundation left next to it.
-        let prefix = format!(".{name}.exporting-{id}.");
-        if let Ok(rd) = std::fs::read_dir(&parent) {
-            for e in rd.flatten() {
-                if e.file_name().to_string_lossy().starts_with(&prefix) {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
+        remove_export_files(&parent, &prefix);
+        {
+            let mut dests = capture::lock(&EXPORT_DESTS);
+            dests.retain(|(i, _)| *i != id);
+            note_exports(&app, &dests);
         }
         capture::lock(&EXPORTS).retain(|(i, _)| *i != id);
-        capture::lock(&EXPORT_DESTS).retain(|(i, _)| *i != id);
         let cancelled = matches!(&result, Err(e) if e == "cancelled");
         match &result {
             Ok(()) => log::info!(
@@ -2778,6 +2963,12 @@ fn start_export(
             Err(e) => log::warn!("export {id}: {e}"),
         }
         if let Some(done) = on_done {
+            if cancelled && QUITTING.load(Ordering::SeqCst) {
+                // Not the user's choice: a course or YouTube video stays in its list,
+                // where the next launch offers to try it again.
+                std::mem::forget(done);
+                return;
+            }
             return done(result);
         }
         let _ = app.emit(
@@ -2984,11 +3175,15 @@ fn show_main_window(app: AppHandle) {
 
 #[tauri::command]
 fn relaunch(app: AppHandle) {
-    if must_save_before_quit() {
+    if must_save_before_quit() || QUITTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    desktop::restore_icons();
-    app.restart();
+    std::thread::spawn(move || {
+        cancel_exports();
+        EXIT_OK.store(true, Ordering::SeqCst);
+        desktop::restore_icons();
+        app.restart();
+    });
 }
 
 #[tauri::command]
@@ -3327,7 +3522,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             "tray-folder" => open_output_dir(app.clone()),
             "tray-login" => tray_login_clicked(app),
             "tray-update" => menu_action(app, "update"),
-            "tray-quit" => graceful_quit(app),
+            "tray-quit" => ask_to_quit(app),
             _ => {}
         })
         .build(app)
@@ -3764,7 +3959,10 @@ fn main() {
             }
             {
                 let h = handle.clone();
-                std::thread::spawn(move || recover_orphans(&h));
+                std::thread::spawn(move || {
+                    clean_exports(&h);
+                    recover_orphans(&h);
+                });
             }
             Ok(())
         })
@@ -3910,10 +4108,10 @@ fn main() {
             }
         }
         RunEvent::ExitRequested { api, .. } => {
-            if must_save_before_quit() {
+            if hold_quit() {
                 // Finish writing the recording first, then quit.
                 api.prevent_exit();
-                graceful_quit(app);
+                ask_to_quit(app);
             }
         }
         RunEvent::Exit => desktop::restore_icons(),
@@ -3953,6 +4151,24 @@ mod camera_tests {
 
 #[cfg(test)]
 mod recovery_tests {
+    #[test]
+    fn only_own_temporary_copies_are_removed() {
+        use super::is_temp_copy as t;
+        assert!(t(".Cuecast 2026.part2.mixing.mp4", false));
+        assert!(t(".Cuecast 2026.part2.ownmic.mixing.m4a", false));
+        assert!(t("Cuecast 2026.joining.mov", true));
+        for mine in [
+            "Song.mixing.mp4",
+            "My.joining.notes.mov",
+            "a.exporting.mp4",
+            ".x.mixing.mp4",
+            "Take.part2.mixing.mp4",
+        ] {
+            assert!(!t(mine, false), "{mine}");
+        }
+        assert!(!t("Song.mixing.txt", true));
+    }
+
     use super::*;
 
     const MOVIE: &[u8] = include_bytes!("../tests/fixtures/two-audio-tracks.mp4");

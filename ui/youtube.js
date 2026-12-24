@@ -42,7 +42,7 @@ function renderUploads() {
     if (!moving) ytProgress.delete(v.id);
     const pc = Math.round((ytProgress.get(v.id) || 0) * 100) + '%';
     const where = v.channel ? ` · ${esc(v.channel)}` : '';
-    const sub = v.status === 'failed' ? `<span class="bad">${esc(v.error)}</span>`
+    const sub = v.status === 'failed' ? `<span class="bad">${esc(trError(v.error))}</span>`
       : v.status === 'done' ? `${esc(tr('On YouTube · {privacy}', { privacy: ytPrivacy(v.privacy) }))}${where}`
       : `${tr(YT_STATUS[v.status])}${moving ? ` <span class="pct">${pc}</span>` : ''}${where}`;
     return `<div class="lesson" data-id="${v.id}">
@@ -87,7 +87,7 @@ $('#ytAdd').onclick = async () => {
   $('#ytError').textContent = '';
   paintChannels();
   let id = null;
-  try { id = await invoke('youtube_add_channel'); } catch (e) { if (String(e) !== 'cancelled') $('#ytError').textContent = String(e); }
+  try { id = await invoke('youtube_add_channel'); } catch (e) { if (String(e) !== 'cancelled') $('#ytError').textContent = trError(e); }
   ytAdding = false;
   await loadYoutube();
   if (id) { $('#ytChannel').value = id; paintChannels(); }
@@ -150,7 +150,7 @@ $('#ytGo').onclick = async () => {
     save({ youtube_channel: channel, export_preset: exp.preset, export_codec: exp.codec });
     closeExport();
     go('library');
-  } catch (e) { $('#ytError').textContent = String(e); }
+  } catch (e) { $('#ytError').textContent = trError(e); }
   paintChannels();
 };
 
