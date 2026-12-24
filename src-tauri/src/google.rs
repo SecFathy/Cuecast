@@ -471,6 +471,8 @@ pub enum Step {
 struct Piece {
     data: std::io::Cursor<Vec<u8>>,
     stop: Arc<AtomicBool>,
+    /// Set once all of it was handed over, so Google may have received it.
+    whole: Arc<AtomicBool>,
 }
 
 impl Read for Piece {
@@ -478,12 +480,17 @@ impl Read for Piece {
         if self.stop.load(Ordering::SeqCst) {
             return Err(std::io::Error::other(CANCELLED));
         }
-        self.data.read(buf)
+        let n = self.data.read(buf)?;
+        if self.data.position() >= self.data.get_ref().len() as u64 {
+            self.whole.store(true, Ordering::SeqCst);
+        }
+        Ok(n)
     }
 }
 
 /// Sends `body` (a piece, or nothing to ask how far the upload got). Cancelling
-/// doesn't wait for a connection that no longer answers.
+/// doesn't wait for a connection that no longer answers. Also returns whether
+/// Google may have received all of `body`.
 fn put(
     session: &str,
     token: &str,
@@ -491,13 +498,28 @@ fn put(
     body: Vec<u8>,
     explain: Explain,
     cancel: &AtomicBool,
-) -> Step {
+) -> (Step, bool) {
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let (session, token, stop2) = (session.to_string(), token.to_string(), stop.clone());
+    let whole = Arc::new(AtomicBool::new(false));
+    let (session, token) = (session.to_string(), token.to_string());
+    let piece = Piece {
+        data: std::io::Cursor::new(body),
+        stop: stop.clone(),
+        whole: whole.clone(),
+    };
     std::thread::spawn(move || {
-        let _ = tx.send(put_now(&session, &token, range, body, explain, stop2));
+        let _ = tx.send(put_now(&session, &token, range, piece, explain));
     });
+    let step = wait_for_answer(&rx, &stop, cancel);
+    (step, whole.load(Ordering::SeqCst))
+}
+
+fn wait_for_answer(
+    rx: &std::sync::mpsc::Receiver<Step>,
+    stop: &AtomicBool,
+    cancel: &AtomicBool,
+) -> Step {
     let mut cancelled: Option<Instant> = None;
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -517,30 +539,17 @@ fn put(
     }
 }
 
-fn put_now(
-    session: &str,
-    token: &str,
-    range: String,
-    body: Vec<u8>,
-    explain: Explain,
-    stop: Arc<AtomicBool>,
-) -> Step {
+fn put_now(session: &str, token: &str, range: String, piece: Piece, explain: Explain) -> Step {
     let client = match http() {
         Ok(c) => c,
         Err(e) => return Step::Fail(Fail::Final(e)),
     };
-    let length = body.len() as u64;
+    let length = piece.data.get_ref().len() as u64;
     let sent = client
         .put(session)
         .bearer_auth(token)
         .header("Content-Range", range)
-        .body(reqwest::blocking::Body::sized(
-            Piece {
-                data: std::io::Cursor::new(body),
-                stop,
-            },
-            length,
-        ))
+        .body(reqwest::blocking::Body::sized(piece, length))
         .send();
     let Ok(r) = sent else {
         return Step::Fail(Fail::Temporary(OFFLINE.into()));
@@ -913,6 +922,19 @@ pub struct Upload<'a> {
     pub sign_in_again: &'a str,
 }
 
+/// Cancelled after the last piece went out: the video may be there all the same.
+/// Retry asks Google first, so it doesn't make a second copy.
+const MAYBE_UPLOADED: &str = "Cancelled, but Google may already have the whole video. Press Retry to check, or look in YouTube Studio or the Drive folder.";
+
+fn cancelled(sent_final: bool) -> String {
+    if sent_final {
+        MAYBE_UPLOADED
+    } else {
+        CANCELLED
+    }
+    .into()
+}
+
 /// Uploads a video; continues where an earlier try stopped. Returns Google's description of it.
 pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
     let mut file = std::fs::File::open(u.file)
@@ -939,7 +961,7 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
         // Whether this step sends the last piece: Google's own answer to it is clear.
         let mut last_piece = false;
         if cancel.load(Ordering::SeqCst) {
-            return Err(CANCELLED.into());
+            return Err(cancelled(sent_final));
         }
         let step = match token.clone() {
             None => match access_token(u.account, renewed) {
@@ -972,23 +994,32 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                     file.seek(SeekFrom::Start(at))
                         .and_then(|_| file.read_exact(&mut buf))
                         .map_err(|e| format!("Couldn’t read the exported video: {e}"))?;
-                    put(
+                    let (step, whole) = put(
                         &session,
                         &tok,
                         format!("bytes {at}-{}/{total}", at + len - 1),
                         buf,
                         u.explain,
                         cancel,
-                    )
+                    );
+                    if last_piece && !whole {
+                        // Not all of it left this Mac, so Google can't have the video.
+                        sent_final = false;
+                        (u.remember)(&session);
+                    }
+                    step
                 }
-                _ => put(
-                    &session,
-                    &tok,
-                    format!("bytes */{total}"),
-                    Vec::new(),
-                    u.explain,
-                    cancel,
-                ),
+                _ => {
+                    put(
+                        &session,
+                        &tok,
+                        format!("bytes */{total}"),
+                        Vec::new(),
+                        u.explain,
+                        cancel,
+                    )
+                    .0
+                }
             },
         };
         match step {
@@ -1012,7 +1043,7 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                         return Err("The upload isn’t moving forward. Try again later.".into());
                     }
                     if !pause(attempt, cancel) {
-                        return Err(CANCELLED.into());
+                        return Err(cancelled(sent_final));
                     }
                 }
             }
@@ -1041,6 +1072,7 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                 (u.remember)("");
             }
             Step::Fail(Fail::SignIn) => return Err(u.sign_in_again.into()),
+            Step::Fail(Fail::Final(m)) if m == CANCELLED => return Err(cancelled(sent_final)),
             Step::Fail(Fail::Final(m)) => return Err(m),
             Step::Fail(Fail::Temporary(m)) => {
                 attempt += 1;
@@ -1048,7 +1080,7 @@ pub fn upload(u: Upload, cancel: &AtomicBool) -> Result<Value, String> {
                     return Err(m); // about two minutes without success
                 }
                 if !pause(attempt, cancel) {
-                    return Err(CANCELLED.into());
+                    return Err(cancelled(sent_final));
                 }
                 offset = None; // ask how much arrived
             }
@@ -1080,6 +1112,83 @@ mod tests {
         assert!(!shared(Some("1234"), &[]));
         assert!(!shared(None, &[]));
         assert!(shared(None, &["someone".to_string()]));
+    }
+
+    /// Cancels an upload to a server that takes `take` bytes of the only piece and
+    /// then stays silent. Returns the error and what was remembered last.
+    fn cancel_upload(name: &str, size: usize, take: usize) -> (String, String) {
+        use serde_json::json;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let session = format!("http://{}/s", listener.local_addr().unwrap());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel2 = cancel.clone();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut streams = Vec::new();
+            // First "how much arrived?" (nothing), then the piece.
+            for ask in [true, false] {
+                let (mut c, _) = listener.accept().unwrap();
+                let (mut got, mut b) = (Vec::new(), [0u8; 4096]);
+                let body = loop {
+                    let n = c.read(&mut b).unwrap();
+                    got.extend_from_slice(&b[..n]);
+                    if let Some(h) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break got.len() - h - 4;
+                    }
+                };
+                if ask {
+                    c.write_all(
+                        b"HTTP/1.1 308 x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let mut left = take.saturating_sub(body);
+                while left > 0 {
+                    left = left.saturating_sub(c.read(&mut b).unwrap());
+                }
+                cancel2.store(true, Ordering::SeqCst);
+                streams.push(c);
+            }
+            let _ = wait.recv();
+        });
+        let file = std::env::temp_dir().join(format!("cuecast-{name}-{}", std::process::id()));
+        std::fs::write(&file, vec![7u8; size]).unwrap();
+        remember_access(name, &json!({ "access_token": "T" }));
+        let kept = Mutex::new(session.clone());
+        let r = upload(
+            Upload {
+                file: &file,
+                account: name,
+                url: "",
+                meta: &json!({}),
+                session,
+                remember: &|s| *lock(&kept) = s.into(),
+                progress: &|_| {},
+                explain: |_, _| Fail::Final("refused".into()),
+                sign_in_again: "",
+            },
+            &cancel,
+        );
+        drop(done);
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&file);
+        let kept = lock(&kept).clone();
+        (r.unwrap_err(), kept)
+    }
+
+    #[test]
+    fn cancelling_after_the_last_piece_says_it_may_have_arrived() {
+        let (error, kept) = cancel_upload("cancel-whole", 100_000, 100_000);
+        assert_eq!(error, MAYBE_UPLOADED);
+        assert!(kept.ends_with(" final"), "{kept}");
+    }
+
+    #[test]
+    fn cancelling_during_the_last_piece_is_a_plain_cancel() {
+        let (error, kept) = cancel_upload("cancel-part", CHUNK as usize, 4096);
+        assert_eq!(error, CANCELLED);
+        assert!(kept.ends_with("/s"), "{kept}");
     }
 
     #[test]

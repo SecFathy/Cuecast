@@ -69,7 +69,8 @@ struct Writer {
     rate: f64,
     /// Host-clock time (s) up to which audio has been written.
     next: f64,
-    /// Time (s) lost bit by bit because the device's clock runs a little slow.
+    /// Time (s) lost bit by bit because the device's clock runs a little slow;
+    /// below zero when it runs fast and what was written is too long.
     slip: f64,
 }
 
@@ -361,6 +362,10 @@ const HOLE: f64 = 0.010;
 /// A device clock that runs slow adds up to this much (s) before it is made up
 /// for. Below it, a silence would be easier to hear than the difference.
 const SLIP: f64 = 0.040;
+/// What is cut at once (s) when a fast clock has made the sound too long.
+const TRIM: f64 = 0.010;
+/// Below this level (about -45 dB) a cut can't be heard.
+const QUIET: f32 = 0.005;
 
 /// Writes `buf` at its own time. The writer simply joins the buffers it gets, so
 /// a missing one (busy encoder, device hiccup) would make everything after it
@@ -402,11 +407,93 @@ unsafe fn append(w: &mut Writer, buf: &CMSampleBuffer) -> bool {
     if !w.input.isReadyForMoreMediaData() {
         return true; // real-time input: dropped; the next buffer fills the hole
     }
+    // Too long by now: leave a little out, in a quiet moment if one comes in time.
+    if w.slip <= -TRIM {
+        let frames = buf.num_samples() as usize;
+        let cut = ((TRIM * w.rate).round() as usize).min(frames);
+        if let Some((rest, level)) = without_start(buf, cut, at, w.rate) {
+            if level < QUIET || w.slip < -SLIP {
+                let gone = cut as f64 / w.rate;
+                w.slip += gone;
+                w.next += gone;
+                let Some(rest) = rest else { return true };
+                if !w.input.appendSampleBuffer(&rest) {
+                    return false;
+                }
+                w.next += (frames - cut) as f64 / w.rate;
+                return true;
+            }
+        }
+    }
     if !w.input.appendSampleBuffer(buf) {
         return false;
     }
     w.next += buf.num_samples() as f64 / w.rate;
     true
+}
+
+/// `buf` without its first `cut` frames (None if nothing is left), and how loud
+/// those frames are. None for a kind of audio that can't be cut.
+#[allow(clippy::type_complexity)]
+unsafe fn without_start(
+    buf: &CMSampleBuffer,
+    cut: usize,
+    at: f64,
+    rate: f64,
+) -> Option<(Option<CFRetained<CMSampleBuffer>>, f32)> {
+    let fmt = buf.format_description()?;
+    let (frame, planes) = pcm_layout(&fmt)?;
+    let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
+    let float = (*asbd).mFormatFlags & 1 != 0;
+    let bits = (*asbd).mBitsPerChannel;
+    let frames = buf.num_samples() as usize;
+    let block = buf.data_buffer()?;
+    let mut bytes = vec![0u8; block.data_length()];
+    if cut > frames || bytes.len() != frames * frame * planes {
+        return None;
+    }
+    let ptr = NonNull::new(bytes.as_mut_ptr().cast())?;
+    if block.copy_data_bytes(0, bytes.len(), ptr) != 0 {
+        return None;
+    }
+    let mut level = 0f32;
+    let mut rest = Vec::with_capacity((frames - cut) * frame * planes);
+    for plane in bytes.chunks_exact(frames * frame) {
+        let (start, end) = plane.split_at(cut * frame);
+        level = match (float, bits) {
+            (true, 32) => start
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .fold(level, |l, s| l.max(f32::from_ne_bytes(*s).abs())),
+            (false, 16) => start.as_chunks::<2>().0.iter().fold(level, |l, s| {
+                l.max((i16::from_ne_bytes(*s) as f32 / 32768.0).abs())
+            }),
+            _ => 1.0, // unknown: taken as loud
+        };
+        rest.extend_from_slice(end);
+    }
+    if cut == frames {
+        return Some((None, level));
+    }
+    let rest = pcm_buffer(&fmt, &rest, frames - cut, at + cut as f64 / rate, rate)?;
+    Some((Some(rest), level))
+}
+
+/// Bytes per frame, and the number of separate blocks: with separate channels
+/// (kAudioFormatFlagIsNonInterleaved) each has its own, and sizes are per channel.
+unsafe fn pcm_layout(fmt: &CMFormatDescription) -> Option<(usize, usize)> {
+    let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmt);
+    if asbd.is_null() || (*asbd).mFormatID != u32::from_be_bytes(*b"lpcm") {
+        return None;
+    }
+    let planes = if (*asbd).mFormatFlags & (1 << 5) != 0 {
+        (*asbd).mChannelsPerFrame as usize
+    } else {
+        1
+    };
+    let frame = (*asbd).mBytesPerFrame as usize;
+    (frame > 0 && planes > 0).then_some((frame, planes))
 }
 
 /// `frames` of silence at time `at`, in the same format as `like`.
@@ -417,17 +504,8 @@ unsafe fn silence(
     rate: f64,
 ) -> Option<CFRetained<CMSampleBuffer>> {
     let fmt = like.format_description()?;
-    let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
-    if asbd.is_null() || (*asbd).mFormatID != u32::from_be_bytes(*b"lpcm") {
-        return None;
-    }
-    // Separate channels (kAudioFormatFlagIsNonInterleaved): sizes are per channel.
-    let planes = if (*asbd).mFormatFlags & (1 << 5) != 0 {
-        (*asbd).mChannelsPerFrame as usize
-    } else {
-        1
-    };
-    let bytes = vec![0u8; frames * (*asbd).mBytesPerFrame as usize * planes];
+    let (frame, planes) = pcm_layout(&fmt)?;
+    let bytes = vec![0u8; frames * frame * planes];
     pcm_buffer(&fmt, &bytes, frames, at, rate)
 }
 
@@ -764,8 +842,57 @@ mod tests {
         }
     }
 
-    unsafe fn check(separate: bool) {
+    /// A device clock 0.1% off, either way, must not move what comes later: a loud
+    /// burst after 60 s of silence, or of a steady tone where every cut is audible.
+    #[test]
+    fn a_drifting_clock_keeps_its_place() {
+        for separate in [false, true] {
+            for tone in [0.0f32, 0.1] {
+                for step in [0.01001, 0.01, 0.00999] {
+                    unsafe { drift(separate, tone, step) };
+                }
+            }
+        }
+    }
+
+    unsafe fn drift(separate: bool, tone: f32, step: f64) {
         const N: usize = 480;
+        let fmt = format(separate);
+        let buffer = |k: usize| {
+            let volume = if k >= 6000 { 0.7 } else { tone };
+            let bytes: Vec<u8> = (0..2 * N)
+                .flat_map(|i| {
+                    let n = if separate { i % N } else { i / 2 };
+                    let x = std::f32::consts::TAU * 1500.0 * n as f32 / 48_000.0;
+                    (x.sin() * volume).to_ne_bytes()
+                })
+                .collect();
+            pcm_buffer(&fmt, &bytes, N, 50.0 + k as f64 * step, 48_000.0).unwrap()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "cuecast-drift-{}-{separate}-{tone}-{step}.m4a",
+            std::process::id()
+        ));
+        let mut w = create_writer(&path, &buffer(0)).unwrap();
+        for k in 0..6050 {
+            while !w.input.isReadyForMoreMediaData() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(append(&mut w, &buffer(k)));
+        }
+        finish(&w.writer, &w.input);
+        let (first, samples) = crate::media::read_pcm(&path, 0.0, 100.0).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = samples.iter().position(|s| s.abs() > 0.3).unwrap() as f64 / 48_000.0 + first;
+        let off = at - 6000.0 * step;
+        // Up to SLIP plus one cut may still be waiting.
+        assert!(off.abs() < 0.052, "{off} s off ({separate} {tone} {step})");
+        if tone == 0.0 && step < 0.01 {
+            assert!(off < 0.015, "quiet moments weren't used: {off} s off");
+        }
+    }
+
+    unsafe fn format(separate: bool) -> CFRetained<CMFormatDescription> {
         let bytes_per_frame = if separate { 4 } else { 8 };
         let mut asbd: objc2_core_audio_types::AudioStreamBasicDescription = std::mem::zeroed();
         asbd.mSampleRate = 48_000.0;
@@ -788,7 +915,12 @@ mod tests {
             NonNull::from(&mut fmt),
         );
         assert_eq!(r, 0);
-        let fmt = CFRetained::from_raw(NonNull::new(fmt as *mut CMFormatDescription).unwrap());
+        CFRetained::from_raw(NonNull::new(fmt as *mut CMFormatDescription).unwrap())
+    }
+
+    unsafe fn check(separate: bool) {
+        const N: usize = 480;
+        let fmt = format(separate);
         // A loud 1500 Hz burst at 1.0 s; nothing arrives from 0.5 to 0.7 s.
         let buffer = |k: usize| {
             let loud = (100..104).contains(&k);

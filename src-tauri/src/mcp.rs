@@ -726,10 +726,8 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
         }
         "update_settings" => {
             let settings = a.get("settings").unwrap_or(&Value::Null);
-            if !settings["output_dir"].is_null()
-                && (crate::capture::is_recording() || state().busy.load(Ordering::SeqCst))
-            {
-                return Err("The recordings folder can't change while recording.".into());
+            if !settings["output_dir"].is_null() && recording_now(app) {
+                return Err(FOLDER_IN_USE.into());
             }
             let mut patch = check_settings(settings)?;
             let o = patch.as_object_mut().ok_or("Nothing to change.")?;
@@ -750,6 +748,12 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
                 if std::fs::canonicalize(&now).unwrap_or(now) != Path::new(dir) {
                     ask_for_folder(app, dir)?;
                 }
+                let dir = make_folder(Path::new(dir))?;
+                // The user may have started a recording while the question was open.
+                if recording_now(app) {
+                    return Err(FOLDER_IN_USE.into());
+                }
+                o.insert("output_dir".into(), json!(dir));
             }
             let presence = o.contains_key("show_in_menu_bar") || o.contains_key("show_in_dock");
             let mut changed = patch.clone();
@@ -1348,8 +1352,18 @@ fn refresh(app: &AppHandle) {
     let _ = app.emit_to("main", "mcp-refresh", ());
 }
 
+const FOLDER_IN_USE: &str =
+    "The recordings folder can't change while recording. Nothing was changed.";
+
+/// Whether a recording is starting, running or being saved.
+fn recording_now(app: &AppHandle) -> bool {
+    // `busy` first: it stays on until the recording is live, so there is no gap.
+    app.state::<AppState>().busy.load(Ordering::SeqCst) || crate::must_save_before_quit()
+}
+
 /// Asks the user whether AI apps may move the recordings folder to `dir`. An answer
-/// that comes after the tool call has to end still counts: Allow then changes it.
+/// that comes after the tool call has to end still counts: Allow then changes it,
+/// once no recording is using the old folder.
 fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
     static ASKING: AtomicBool = AtomicBool::new(false);
     const DENIED: &str =
@@ -1392,7 +1406,13 @@ fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
             log::info!("recordings folder change allowed: {yes}");
             ASKING.store(false, Ordering::SeqCst);
             if tx.send(yes).is_err() && yes {
-                save(&handle, json!({ "output_dir": folder }));
+                while recording_now(&handle) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                match make_folder(Path::new(&folder)) {
+                    Ok(dir) => save(&handle, json!({ "output_dir": dir })),
+                    Err(e) => log::warn!("recordings folder not changed: {e}"),
+                }
             }
         });
     });
@@ -1407,12 +1427,12 @@ fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
     match answer {
         Ok(true) => Ok(()),
         Ok(false) => Err(DENIED.into()),
-        Err(_) => Err("Cuecast is asking the user to allow this folder, and they haven't answered yet. Nothing was changed. If they allow it later, the folder changes then: check with get_settings.".into()),
+        Err(_) => Err("Cuecast is asking the user to allow this folder, and they haven't answered yet. Nothing was changed. If they allow it later, the folder changes then (after any recording): check with get_settings.".into()),
     }
 }
 
-/// A recordings folder an AI app asked for: absolute, created if missing, and
-/// writable. The home folder itself and system folders are refused.
+/// The real path of a recordings folder an AI app asked for. Creates nothing: the
+/// user hasn't allowed it yet. The home folder itself and system folders are refused.
 fn recordings_folder(v: &Value) -> Result<String, String> {
     let raw = v
         .as_str()
@@ -1427,38 +1447,71 @@ fn recordings_folder(v: &Value) -> Result<String, String> {
     if !path.is_absolute() {
         return Err("\"output_dir\" must be an absolute path, like ~/Movies/Lessons.".into());
     }
-    let home = std::fs::canonicalize(&home).unwrap_or(home);
-    let refused = |p: &Path| {
-        let system = [
-            "/System",
-            "/Library",
-            "/Applications",
-            "/bin",
-            "/sbin",
-            "/usr",
-            "/etc",
-            "/private",
-            "/var",
-            "/opt",
-            "/cores",
-            "/dev",
-            "/Volumes/Recovery",
-        ];
-        p == home
-            || p.parent().is_none()
-            || p.starts_with(home.join("Library"))
-            || system.iter().any(|d| p.starts_with(d))
-    };
-    let msg = "Choose a folder of its own for recordings, like ~/Movies/Lessons. The home folder and system folders can't be used.";
-    // Check before creating anything, then again on the real path.
-    if refused(&path) {
-        return Err(msg.into());
+    if refused_folder(&path) {
+        return Err(FOLDER_REFUSED.into());
     }
-    std::fs::create_dir_all(&path).map_err(|e| format!("Couldn't use that folder: {e}"))?;
+    // Links are followed in the part that exists; the rest is only names.
+    let mut there = path.as_path();
+    let mut missing = Vec::new();
+    let real = loop {
+        match std::fs::canonicalize(there) {
+            Ok(p) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (Some(name), Some(up)) = (there.file_name(), there.parent()) else {
+                    return Err("Couldn't use that folder: the path isn't valid.".into());
+                };
+                missing.push(name);
+                there = up;
+            }
+            Err(e) => return Err(format!("Couldn't use that folder: {e}")),
+        }
+    };
+    if !real.is_dir() {
+        return Err("\"output_dir\" must be a folder, not a file.".into());
+    }
+    let path = missing.iter().rev().fold(real, |p, name| p.join(name));
+    if refused_folder(&path) {
+        return Err(FOLDER_REFUSED.into());
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+const FOLDER_REFUSED: &str = "Choose a folder of its own for recordings, like ~/Movies/Lessons. The home folder and system folders can't be used.";
+
+fn refused_folder(p: &Path) -> bool {
+    let home = dirs::home_dir().unwrap_or_default();
+    let home = std::fs::canonicalize(&home).unwrap_or(home);
+    let system = [
+        "/System",
+        "/Library",
+        "/Applications",
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/etc",
+        "/private",
+        "/var",
+        "/opt",
+        "/cores",
+        "/dev",
+        "/Volumes/Recovery",
+    ];
+    p == home
+        || p.parent().is_none()
+        || p.starts_with(home.join("Library"))
+        || system.iter().any(|d| p.starts_with(d))
+}
+
+/// Creates the allowed folder if it's missing and checks that it can be used.
+/// Returns its real path, which must still be the one the user was shown.
+fn make_folder(allowed: &Path) -> Result<String, String> {
+    std::fs::create_dir_all(allowed).map_err(|e| format!("Couldn't use that folder: {e}"))?;
     let path =
-        std::fs::canonicalize(&path).map_err(|e| format!("Couldn't use that folder: {e}"))?;
-    if refused(&path) {
-        return Err(msg.into());
+        std::fs::canonicalize(allowed).map_err(|e| format!("Couldn't use that folder: {e}"))?;
+    if path != allowed {
+        return Err(
+            "That folder was replaced by a link to another one. Nothing was changed.".into(),
+        );
     }
     let probe = path.join(format!(".cuecast-write-test-{}", std::process::id()));
     std::fs::write(&probe, b"").map_err(|_| "Cuecast can't save in that folder.".to_string())?;
@@ -2050,6 +2103,49 @@ mod tests {
         ] {
             assert!(check_settings(&bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    /// In target/: the system's temporary folder is refused for recordings.
+    fn root(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/cuecast-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn nothing_is_created_before_the_user_allows_it() {
+        let root = root("folder");
+        let want = root.join("a/b");
+        let checked = check_settings(&json!({ "output_dir": want })).unwrap();
+        assert_eq!(checked["output_dir"], json!(want));
+        assert!(!root.join("a").exists());
+        assert_eq!(make_folder(&want).unwrap(), want.to_string_lossy());
+        assert!(std::fs::read_dir(&want).unwrap().next().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn links_are_followed_before_asking() {
+        let root = root("folder-link");
+        let home = dirs::home_dir().unwrap();
+        std::os::unix::fs::symlink(home.join("Library"), root.join("lib")).unwrap();
+        std::fs::write(root.join("file"), b"").unwrap();
+        for bad in ["lib/Lessons", "file", "file/x", "none/../../x"] {
+            let v = json!(root.join(bad));
+            assert!(recordings_folder(&v).is_err(), "{bad}");
+        }
+        // Swapped for a link after the question was shown.
+        std::fs::create_dir(root.join("other")).unwrap();
+        std::os::unix::fs::symlink(root.join("other"), root.join("swapped")).unwrap();
+        assert!(make_folder(&root.join("swapped")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

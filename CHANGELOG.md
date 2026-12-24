@@ -23,9 +23,11 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 - If a part of a recording can't be saved, Cuecast says so, and a damaged part goes to the Trash instead of being deleted. A slow disk gets more time to finish the last part.
 - Cancelling at the very end of the countdown always cancels, and starting with the shortcut closes the area selector instead of recording under it.
 - A camera that starts late is kept in time with the voice too, and a camera turned off stays available when the recorded window moves to another screen.
+- The separate audio, and your voice in recordings with the camera, no longer fall slowly behind the video when the microphone's clock runs slightly fast.
 - Tiny silences are no longer added to the separate audio when the microphone's clock runs slightly slow.
 - "Original" exports of MOV recordings are saved as MOV, or properly converted when you choose MP4.
 - Cancelling an upload no longer waits for a connection that has stopped answering, and changing a course's folder can't send an upload to the old one.
+- Cancelling an upload while Google confirms its last piece says that the video may already be there, instead of only "Cancelled". Retry checks with Google first and doesn't upload it twice.
 - AI apps can no longer pick the wrong YouTube channel when two have the same name.
 - Errors and notices from recording, exporting, Google Drive and YouTube are shown in Arabic when Cuecast is in Arabic.
 - Microphones and cameras plugged in or out while recording show up in the lists afterwards.
@@ -33,7 +35,7 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 - Opening a video that was moved or deleted shows a message, a camera that can't be turned on switches back off, closing the course form no longer stops another Google sign-in, and Cuecast says so when settings can't be saved.
 - The install script no longer waits for the helper that AI apps use.
 - Cuecast no longer says Screen Recording is denied when macOS refuses for a moment although it is allowed.
-- An AI app can no longer change the recordings folder by itself: Cuecast shows you the folder and asks first.
+- An AI app can no longer change the recordings folder by itself: Cuecast shows you the folder and asks first. Nothing is created before you allow it, and the folder never changes during a recording.
 - Updates must be signed for the exact version they claim to be.
 
 ## 1.0.1 (2026-12-17)
