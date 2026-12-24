@@ -16,6 +16,8 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 - Losing the camera while recording no longer switches to a different camera or shows a message in the video, and it returns when the camera does. Turning the camera off and on again while recording works.
 - When two cameras have similar names, the one you chose is used.
 - Separately kept microphone and system audio stay in time when some audio is missing, for example after a device hiccup. Everything after the gap used to play too early.
+- An export no longer reports success with a shortened video when the recording can't be read to the end, for example because its disk was disconnected. Cuecast now shows an error and keeps any earlier export. Mixing the audio while saving a recording has the same check, so it can't replace the recording with a shortened copy. (Abdelrahman Mohamed)
+- When the microphone audio can't be added to the video, while saving or after a crash, it is kept in the project or as a separate audio file in the recordings folder instead of being deleted. (Abdelrahman Mohamed)
 
 ## 1.0.1 (2026-12-17)
 

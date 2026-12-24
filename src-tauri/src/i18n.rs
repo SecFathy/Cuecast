@@ -100,6 +100,15 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Hide Others" => "إخفاء الآخرين",
         "Show All" => "إظهار الكل",
         "Cuecast is installing an update." => "يجري الآن تثبيت تحديث لـ Cuecast.",
+        "The recording couldn’t be read to the end, so the video wasn’t saved. The file may be damaged, or its disk may have been disconnected." => {
+            "تعذّرت قراءة التسجيل حتى نهايته، لذلك لم يُحفظ الفيديو. قد يكون الملف تالفًا أو القرص الموجود عليه قد فُصل."
+        }
+        "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it." => {
+            "تعذّرت إضافة صوت الميكروفون إلى الفيديو. الصوت محفوظ في المشروع، لذلك لا يزال بإمكانك تصديره."
+        }
+        "The microphone audio couldn’t be added to the video. It was saved as a separate audio file in your recordings folder." => {
+            "تعذّرت إضافة صوت الميكروفون إلى الفيديو. حُفظ الصوت في ملف منفصل داخل مجلد التسجيلات."
+        }
         _ => return None,
     })
 }
@@ -161,6 +170,9 @@ mod tests {
             "Hide Others",
             "Show All",
             "Cuecast is installing an update.",
+            "The recording couldn’t be read to the end, so the video wasn’t saved. The file may be damaged, or its disk may have been disconnected.",
+            "The microphone audio couldn’t be added to the video. It is kept in the project, so you can still export it.",
+            "The microphone audio couldn’t be added to the video. It was saved as a separate audio file in your recordings folder.",
         ] {
             assert!(arabic(s).is_some(), "{s}");
         }
