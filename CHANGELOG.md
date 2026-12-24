@@ -4,6 +4,8 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 
 ## Unreleased
 
+## 1.0.2 (2026-12-25)
+
 ### Added
 - The preview on the Record page is live, for screens, windows and areas. It shows what a recording would show: the camera bubble is included and Cuecast's own window isn't.
 - Screens, windows and their small pictures refresh by themselves while the Record page is open.
