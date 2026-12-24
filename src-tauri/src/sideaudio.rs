@@ -8,6 +8,7 @@
 //! fallback, so a problem here can never cost the recording.
 
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -16,7 +17,12 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_av_foundation::*;
 use objc2_avf_audio::{AVEncoderBitRateKey, AVFormatIDKey, AVNumberOfChannelsKey, AVSampleRateKey};
-use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMSampleBuffer};
+use objc2_core_foundation::CFRetained;
+use objc2_core_media::{
+    kCMBlockBufferAssureMemoryNowFlag, CMAudioFormatDescriptionGetStreamBasicDescription,
+    CMAudioSampleBufferCreateReadyWithPacketDescriptions, CMBlockBuffer, CMFormatDescription,
+    CMSampleBuffer, CMTime,
+};
 
 use crate::capture::{lock, SendBox};
 use crate::media::{file_url, num_f64, num_u32, settings_dict};
@@ -60,6 +66,9 @@ struct Writer {
     input: Retained<AVAssetWriterInput>,
     path: PathBuf,
     origin: f64,
+    rate: f64,
+    /// Host-clock time (s) up to which audio has been written.
+    next: f64,
 }
 
 struct Entry {
@@ -183,10 +192,8 @@ pub fn on_own_mic(buf: &CMSampleBuffer) {
                     }
                 }
             }
-            let Some(w) = e.own.as_ref() else { continue };
-            if w.writer.status() != AVAssetWriterStatus::Writing
-                || (w.input.isReadyForMoreMediaData() && !w.input.appendSampleBuffer(buf))
-            {
+            let Some(w) = e.own.as_mut() else { continue };
+            if !append(w, buf) {
                 e.own_failed = true;
             }
         }
@@ -338,18 +345,118 @@ pub fn on_buffer(stream: usize, src: Source, buf: &CMSampleBuffer) {
                 }
             }
         }
-        let Some(w) = slot.as_ref() else { return };
-        if w.writer.status() != AVAssetWriterStatus::Writing {
-            e.failed = true;
-            return;
-        }
-        // Real-time input: if the encoder is momentarily busy the buffer is
-        // dropped (the movie's own mix is the fallback).
-        if w.input.isReadyForMoreMediaData() && !w.input.appendSampleBuffer(buf) {
+        let Some(w) = slot.as_mut() else { return };
+        if !append(w, buf) {
             log::warn!("side audio ({src:?}) append failed");
             e.failed = true;
         }
     }
+}
+
+/// Shortest hole (s) that is filled with silence: just under the smallest
+/// buffer a microphone delivers.
+const HOLE: f64 = 0.010;
+
+/// Writes `buf` at its own time. The writer simply joins the buffers it gets, so
+/// a missing one (busy encoder, device hiccup) would make everything after it
+/// play too early: holes are filled with silence. False if writing failed.
+unsafe fn append(w: &mut Writer, buf: &CMSampleBuffer) -> bool {
+    if w.writer.status() != AVAssetWriterStatus::Writing {
+        return false;
+    }
+    let hole = buf.presentation_time_stamp().seconds() - w.next;
+    if hole > HOLE {
+        let mut missing = (hole * w.rate).round() as usize;
+        log::info!("side audio: {:.0} ms missing, kept in time", hole * 1000.0);
+        while missing > 0 {
+            if !w.input.isReadyForMoreMediaData() {
+                return true; // still busy: the next buffer fills the rest
+            }
+            let n = missing.min(w.rate as usize);
+            let Some(quiet) = silence(buf, n, w.next, w.rate) else {
+                return false;
+            };
+            if !w.input.appendSampleBuffer(&quiet) {
+                return false;
+            }
+            w.next += n as f64 / w.rate;
+            missing -= n;
+        }
+    }
+    if !w.input.isReadyForMoreMediaData() {
+        return true; // real-time input: dropped; the next buffer fills the hole
+    }
+    if !w.input.appendSampleBuffer(buf) {
+        return false;
+    }
+    w.next += buf.num_samples() as f64 / w.rate;
+    true
+}
+
+/// `frames` of silence at time `at`, in the same format as `like`.
+unsafe fn silence(
+    like: &CMSampleBuffer,
+    frames: usize,
+    at: f64,
+    rate: f64,
+) -> Option<CFRetained<CMSampleBuffer>> {
+    let fmt = like.format_description()?;
+    let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(&fmt);
+    if asbd.is_null() || (*asbd).mFormatID != u32::from_be_bytes(*b"lpcm") {
+        return None;
+    }
+    // Separate channels (kAudioFormatFlagIsNonInterleaved): sizes are per channel.
+    let planes = if (*asbd).mFormatFlags & (1 << 5) != 0 {
+        (*asbd).mChannelsPerFrame as usize
+    } else {
+        1
+    };
+    let bytes = vec![0u8; frames * (*asbd).mBytesPerFrame as usize * planes];
+    pcm_buffer(&fmt, &bytes, frames, at, rate)
+}
+
+unsafe fn pcm_buffer(
+    fmt: &CMFormatDescription,
+    bytes: &[u8],
+    frames: usize,
+    at: f64,
+    rate: f64,
+) -> Option<CFRetained<CMSampleBuffer>> {
+    let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
+    if CMBlockBuffer::create_with_memory_block(
+        None,
+        std::ptr::null_mut(),
+        bytes.len(),
+        None,
+        std::ptr::null(),
+        0,
+        bytes.len(),
+        kCMBlockBufferAssureMemoryNowFlag,
+        NonNull::from(&mut block),
+    ) != 0
+    {
+        return None;
+    }
+    // Both objects are created for us (+1), so they are released with these.
+    let block = CFRetained::from_raw(NonNull::new(block)?);
+    let src = NonNull::new(bytes.as_ptr() as *mut std::ffi::c_void)?;
+    if CMBlockBuffer::replace_data_bytes(src, &block, 0, bytes.len()) != 0 {
+        return None;
+    }
+    let mut out: *mut CMSampleBuffer = std::ptr::null_mut();
+    if CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+        None,
+        &block,
+        fmt,
+        frames as isize,
+        CMTime::new((at * rate).round() as i64, rate as i32),
+        std::ptr::null(),
+        NonNull::from(&mut out),
+    ) != 0
+    {
+        return None;
+    }
+    Some(CFRetained::from_raw(NonNull::new(out)?))
 }
 
 unsafe fn create_writer(path: &Path, buf: &CMSampleBuffer) -> Result<Writer, String> {
@@ -401,6 +508,8 @@ unsafe fn create_writer(path: &Path, buf: &CMSampleBuffer) -> Result<Writer, Str
         input,
         path: path.to_path_buf(),
         origin: pts.seconds(),
+        rate,
+        next: pts.seconds(),
     })
 }
 
@@ -622,4 +731,75 @@ pub fn take() -> Vec<Option<Side>> {
         .collect();
     entries.clear();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2_core_media::CMAudioFormatDescriptionCreate;
+
+    /// A second of audio with 200 ms missing (as after dropped buffers) must keep
+    /// what follows in its place. Two channels, separate or interleaved.
+    #[test]
+    fn missing_audio_keeps_its_place() {
+        for separate in [false, true] {
+            unsafe { check(separate) };
+        }
+    }
+
+    unsafe fn check(separate: bool) {
+        const N: usize = 480;
+        let bytes_per_frame = if separate { 4 } else { 8 };
+        let mut asbd: objc2_core_audio_types::AudioStreamBasicDescription = std::mem::zeroed();
+        asbd.mSampleRate = 48_000.0;
+        asbd.mFormatID = u32::from_be_bytes(*b"lpcm");
+        asbd.mFormatFlags = 1 | 8 | if separate { 32 } else { 0 }; // float, packed
+        asbd.mBytesPerPacket = bytes_per_frame;
+        asbd.mFramesPerPacket = 1;
+        asbd.mBytesPerFrame = bytes_per_frame;
+        asbd.mChannelsPerFrame = 2;
+        asbd.mBitsPerChannel = 32;
+        let mut fmt: *const CMFormatDescription = std::ptr::null();
+        let r = CMAudioFormatDescriptionCreate(
+            None,
+            NonNull::from(&mut asbd),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            None,
+            NonNull::from(&mut fmt),
+        );
+        assert_eq!(r, 0);
+        let fmt = CFRetained::from_raw(NonNull::new(fmt as *mut CMFormatDescription).unwrap());
+        // A loud 1500 Hz burst at 1.0 s; nothing arrives from 0.5 to 0.7 s.
+        let buffer = |k: usize| {
+            let loud = (100..104).contains(&k);
+            let bytes: Vec<u8> = (0..2 * N)
+                .flat_map(|i| {
+                    let n = if separate { i % N } else { i / 2 };
+                    let x = std::f32::consts::TAU * 1500.0 * n as f32 / 48_000.0;
+                    (if loud { x.sin() * 0.7 } else { 0.0f32 }).to_ne_bytes()
+                })
+                .collect();
+            pcm_buffer(&fmt, &bytes, N, 50.0 + k as f64 * 0.01, 48_000.0).unwrap()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "cuecast-hole-{}-{separate}.m4a",
+            std::process::id()
+        ));
+        let mut w = create_writer(&path, &buffer(0)).unwrap();
+        for k in (0..150).filter(|k| !(50..70).contains(k)) {
+            while !w.input.isReadyForMoreMediaData() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(append(&mut w, &buffer(k)));
+        }
+        finish(&w.writer, &w.input);
+        let (first, samples) = crate::media::read_pcm(&path, 0.0, 5.0).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = samples.iter().position(|s| s.abs() > 0.2).unwrap() as f64 / 48_000.0 + first;
+        assert!((at - 1.0).abs() < 0.003, "burst at {at}");
+        assert!((samples.len() as f64 / 48_000.0 - 1.5).abs() < 0.05);
+    }
 }

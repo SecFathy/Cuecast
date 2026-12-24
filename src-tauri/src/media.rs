@@ -1003,7 +1003,7 @@ const SR: f64 = 48_000.0;
 
 /// Reads mono PCM (48 kHz) from all audio tracks of `path` in [start, start+dur).
 /// Returns the timestamp of the first sample and the samples.
-unsafe fn read_pcm(path: &Path, start: f64, dur: f64) -> Option<(f64, Vec<f32>)> {
+pub(crate) unsafe fn read_pcm(path: &Path, start: f64, dur: f64) -> Option<(f64, Vec<f32>)> {
     let asset = AVURLAsset::URLAssetWithURL_options(&file_url(path), None);
     let tracks = asset.tracksWithMediaType(AVMediaTypeAudio?);
     if tracks.count() == 0 {

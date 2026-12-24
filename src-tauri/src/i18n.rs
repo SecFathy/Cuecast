@@ -82,6 +82,8 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Open at Login (Needs Approval)" => "الفتح عند تسجيل الدخول (يحتاج إلى موافقة)",
         "Cuecast — recording" => "Cuecast — جارٍ التسجيل",
         "Profiles" => "الملفات الشخصية",
+        "Turn the camera on before you start recording." => "شغّل الكاميرا قبل بدء التسجيل.",
+        "The camera didn’t start in time, so it may be missing from the start of this recording." => "لم تبدأ الكاميرا في الوقت المناسب، لذا قد لا تظهر في بداية هذا التسجيل.",
         "New Profile…" => "ملف شخصي جديد…",
         "Manage Profiles…" => "إدارة الملفات الشخصية…",
         "No Profiles Yet" => "لا توجد ملفات شخصية بعد",

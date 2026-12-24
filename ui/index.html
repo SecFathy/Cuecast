@@ -64,9 +64,10 @@
           <!-- large preview of the selected display / window -->
           <div class="stage" id="stage">
             <div class="stage-img" id="stageImg"></div>
+            <canvas class="stage-live hidden" id="stageLive"></canvas>
             <div class="stage-ph" id="stagePh"><i data-icon="monitor"></i></div>
             <span class="pill tl" id="stageName"></span>
-            <span class="pill tr"><i class="dot"></i>Preview</span>
+            <span class="pill tr"><i class="dot"></i><span id="stageState">Preview</span></span>
           </div>
 
           <!-- display list -->
@@ -92,7 +93,7 @@
               <div class="seg" id="areaDisplays"></div>
               <div class="divider"></div>
               <div class="area-box">
-                <div class="area-preview" id="areaPreview"><div class="sel hidden" id="areaSel"></div></div>
+                <div class="area-preview" id="areaPreview"><canvas class="area-live hidden" id="areaLive"></canvas><div class="sel hidden" id="areaSel"></div></div>
                 <div class="area-info">
                   <div class="big" id="areaSize">No area selected</div>
                   <div class="sub" id="areaSub">Drag on screen to choose exactly what to record.</div>

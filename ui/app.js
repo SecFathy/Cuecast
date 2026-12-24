@@ -238,6 +238,8 @@ function go(page) {
   if (page === 'settings') renderSettings();
   requestAnimationFrame(paintRanges);
   startMeter(false);
+  syncLive();
+  if (page === 'record') refreshLists();
 }
 $$('.nav-item').forEach((n) => (n.onclick = () => go(n.dataset.page)));
 
@@ -337,7 +339,130 @@ function renderStage() {
   $('#stagePh').innerHTML = icon(ic) + `<span>${tr(failed ? 'No preview available' : key ? 'Loading preview…' : S.mode === 'window' ? 'Choose a window below' : 'Choose a display below')}</span>`;
   $('#stageImg').style.backgroundImage = url ? `url(${url})` : '';
   stage.classList.toggle('has-img', !!url);
+  syncLive();
 }
+
+// ------------------------------------------------------------------ live preview
+// The large preview (and the area picture) is a live capture of what a recording
+// would show, camera bubble included. It runs only while the Record page can be
+// seen and nothing is being recorded; until its first picture the still one shows.
+const live = { key: '', token: 0, chain: Promise.resolve(), retry: 0 };
+let liveBlocked = '';   // a source that just failed: wait for the next check to try again
+
+function liveSource() {
+  if (!mainShown || state !== 'idle' || document.hidden || !recordPageActive()) return null;
+  if (S.mode === 'window') {
+    const w = sources.windows.find((x) => x.id === S.window_id);
+    return w ? { kind: 'window', id: w.id, size: `${Math.round(w.width)}x${Math.round(w.height)}` } : null;
+  }
+  const id = S.mode === 'area' ? areaDisplayId() : S.display_id;
+  const d = sources.displays.find((x) => x.id === id);
+  return d ? { kind: 'display', id: d.id, size: `${d.width}x${d.height}` } : null;
+}
+
+/** Starts, switches or stops the live preview to match what is chosen. */
+function syncLive(force = false) {
+  const src = liveSource();
+  // In a window preview the bubble's size is part of the picture.
+  const cam = S.camera_enabled ? (S.mode === 'window' ? `${S.camera_shape}${S.camera_size}` : 'on') : '';
+  const key = src ? [src.kind, src.id, src.size, S.mode, cam, S.show_cursor].join('|') : '';
+  if (key === live.key && !force) return;
+  if (key && key === liveBlocked && !force) return;
+  live.key = key;
+  liveBlocked = '';
+  const token = ++live.token;
+  // One after another, so an older start can never replace a newer one.
+  live.chain = live.chain.then(async () => {
+    if (token !== live.token) return;
+    if (!src) { hideLive(); await invoke('preview_stop').catch(() => {}); return; }
+    let id = 0;
+    try { id = await invoke('preview_start', { kind: src.kind, id: src.id }); } catch { /* handled below */ }
+    if (token === live.token) runLive(id, token, S.mode === 'area' ? $('#areaLive') : $('#stageLive'), key);
+  });
+}
+
+async function runLive(id, token, canvas, key) {
+  let after = 0, shown = false;
+  const other = canvas.id === 'areaLive' ? $('#stageLive') : $('#areaLive');
+  while (id && token === live.token) {
+    let buf;
+    try { buf = await invoke('preview_frame', { id, after }); } catch { break; }
+    if (token !== live.token) return;
+    if (!buf.byteLength) break; // ended, for example the window was closed
+    after = new DataView(buf).getUint32(0, true);
+    if (buf.byteLength <= 4) continue; // nothing changed on screen
+    let pic;
+    try { pic = await createImageBitmap(new Blob([new Uint8Array(buf, 4)], { type: 'image/jpeg' })); } catch { continue; }
+    if (token === live.token) {
+      if (canvas.width !== pic.width || canvas.height !== pic.height) { canvas.width = pic.width; canvas.height = pic.height; }
+      canvas.getContext('2d').drawImage(pic, 0, 0);
+      if (!shown) {
+        shown = true;
+        canvas.classList.remove('hidden');
+        other.classList.add('hidden');
+        if (canvas.id === 'stageLive') { $('#stage').classList.add('live'); $('#stageState').textContent = tr('Live'); }
+      }
+    }
+    pic.close();
+  }
+  if (token !== live.token) return;
+  // It failed or ended by itself: show the still picture; the next check retries.
+  hideLive();
+  live.key = '';
+  liveBlocked = key;
+}
+function hideLive() {
+  $('#stageLive').classList.add('hidden');
+  $('#areaLive').classList.add('hidden');
+  $('#stage').classList.remove('live');
+  $('#stageState').textContent = tr('Preview');
+}
+I18N.onChange(() => { $('#stageState').textContent = tr($('#stage').classList.contains('live') ? 'Live' : 'Preview'); });
+document.addEventListener('visibilitychange', () => { syncLive(); if (!document.hidden) refreshLists(); });
+
+// Screens and windows that open, close or change show up by themselves.
+// (In a fixed order: bringing another window to the front changes nothing here.)
+const sourcesKey = (s) => JSON.stringify([s.displays, [...s.windows].sort((a, b) => a.id - b.id)]);
+let refreshing = false, thumbTurn = 0;
+async function refreshLists() {
+  if (refreshing || !mainShown || state !== 'idle' || document.hidden || !recordPageActive()) return;
+  refreshing = true;
+  try {
+    const next = await invoke('list_sources').catch(() => null);
+    if (!next || !next.displays.length || state !== 'idle') return;
+    if (sourcesKey(next) !== sourcesKey(sources)) {
+      const displaysChanged = JSON.stringify(next.displays) !== JSON.stringify(sources.displays);
+      if (displaysChanged) await loadSources();
+      else {
+        const focused = document.activeElement?.closest?.('#windowList .source')?.dataset.id;
+        sources = next;
+        renderWindows();
+        if (focused) $(`#windowList .source[data-id="${focused}"]`)?.focus({ preventScroll: true });
+        renderSummary();
+      }
+    }
+    liveBlocked = '';
+    renderStage();
+    // The small pictures: screens every time, windows a few at a time.
+    const items = S.mode === 'window'
+      ? sources.windows.map((w) => ['window', w.id, 320]) : S.mode === 'display' ? sources.displays.map((d) => ['display', d.id, 1280]) : [];
+    const seen = items.filter(([k, id]) => {
+      const r = $(`[data-thumb="${k}:${id}"]`)?.getBoundingClientRect();
+      return r && r.bottom > 0 && r.top < innerHeight;
+    });
+    for (let i = 0; i < Math.min(4, seen.length); i++) {
+      const [kind, id, width] = seen[(thumbTurn + i) % seen.length];
+      const url = await invoke('thumbnail', { kind, id, maxWidth: Math.min(width, 360) }).catch(() => null);
+      if (url) paintThumb(kind, id, url);
+    }
+    thumbTurn += 4;
+  } finally { refreshing = false; }
+}
+function paintThumb(kind, id, url) {
+  thumbs.set(`${kind}:${id}`, url);
+  $$(`[data-thumb="${kind}:${id}"]`).forEach((t) => { t.style.backgroundImage = `url(${url})`; t.innerHTML = ''; });
+}
+setInterval(refreshLists, 3000);
 
 function renderWindows() {
   const q = ($('#winSearch').value || '').toLowerCase();
@@ -382,10 +507,12 @@ function renderArea() {
     save({ display_id: Number(v), area: null }).then(renderArea);
   });
   const disp = sources.displays.find((d) => d.id === did) || sources.displays[0];
+  if (disp) $('#areaPreview').style.aspectRatio = `${disp.width} / ${disp.height}`;
   $('#areaDisplayName').textContent = disp ? I18N.ltr(`${disp.pixel_width} × ${disp.pixel_height}`) : '';
   const url = disp && thumbs.get('display:' + disp.id);
   $('#areaPreview').style.backgroundImage = url ? `url(${url})` : '';
   if (disp && !url) fillThumb('display', disp.id, 1280);
+  syncLive();
   const a = S.area;
   const sel = $('#areaSel');
   if (a && disp && a.display_id === disp.id) {
@@ -435,6 +562,7 @@ $('#camEnabled').onchange = async (e) => {
   paintCamEnabled();
   try {
     if (on) await invoke('open_camera'); else await invoke('close_camera');
+    syncLive(true); // the bubble is a new window: include it
   } catch (err) { toast(String(err), 'err'); }
 };
 
@@ -749,6 +877,7 @@ async function startRecordingInner() {
   };
   stopMeter();
   state = 'starting';
+  syncLive();
   reachedRecording = false;
   $('#recordBtn').disabled = true;
   try {
@@ -756,6 +885,7 @@ async function startRecordingInner() {
   } catch (e) {
     state = 'idle';
     startMeter();
+    syncLive();
     const msg = String(e);
     // Cancelled during the countdown: the backend's marker starts with a NUL character.
     if (msg.startsWith('\u0000')) return msg;
@@ -1410,6 +1540,7 @@ function onExportDone(p) {
 listen('recording-state', (e) => {
   const p = e.payload || {};
   state = p.state === 'idle' ? 'idle' : p.state;
+  syncLive();
   if (p.state === 'recording') reachedRecording = true;
   // The waveform stops while recording (the recording bar shows live levels) and comes back after.
   if (p.state !== 'idle') { stopMeter(); stopListening(); } else setTimeout(() => startMeter(false), 300);
@@ -1462,6 +1593,9 @@ listen('settings-changed', (e) => {
   if ('camera_shape' in patch || 'camera_size' in patch || 'camera_mirror' in patch) renderRecordPanel();
   if (patch.prompter) renderPrompterControls();
   renderSummary();
+  // An AI app or a profile opens the bubble right after this: include the new window.
+  if ('camera_enabled' in patch) setTimeout(() => syncLive(true), 700);
+  else renderStage();
 });
 
 // ------------------------------------------------------------------ keyboard shortcuts
@@ -1670,7 +1804,8 @@ I18N.onChange(() => {
       for (const n of await invoke('take_notices').catch(() => [])) toast(n, 'err', 9000);
       loadLibrary();
     }, 1500);
-    if (S.camera_enabled) invoke('open_camera').catch(() => {});
+    if (S.camera_enabled) invoke('open_camera').catch(() => {}).then(() => syncLive(true));
+    else syncLive();
   };
   await listen('main-shown', firstShown);
   if (await invoke('main_window_shown').catch(() => true)) firstShown();

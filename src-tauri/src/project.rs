@@ -35,6 +35,9 @@ pub struct Project {
     /// The microphone could not be mixed into the video (it is only in
     /// `microphone`), so every export has to add it.
     pub mic_missing_in_video: bool,
+    /// Seconds the voice is played later than `microphone` holds it, so it matches
+    /// the camera picture. The video's own audio already includes this.
+    pub mic_delay: f64,
     pub duration: f64,
     pub width: f64,
     pub height: f64,

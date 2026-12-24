@@ -189,7 +189,7 @@ impl CaptureDelegate {
 // Shareable content
 // ---------------------------------------------------------------------------
 
-fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
+pub(crate) fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
     shareable_content_with(true)
 }
 
@@ -353,7 +353,38 @@ fn cgimage_to_jpeg_data_url(img: &CGImage) -> Option<String> {
     Some(format!("data:image/jpeg;base64,{b64}"))
 }
 
-pub fn thumbnail(kind: &str, id: u32, max_width: f64) -> Result<String, String> {
+/// Shows a whole display as a recording does: without Cuecast's own windows,
+/// except the camera bubble.
+pub(crate) unsafe fn display_filter(
+    content: &SCShareableContent,
+    display: &SCDisplay,
+    camera: Option<&SCWindow>,
+) -> Retained<SCContentFilter> {
+    let own_pid = std::process::id() as i32;
+    let own = content
+        .applications()
+        .iter()
+        .find(|a| a.processID() == own_pid);
+    let apps: Vec<_> = own.into_iter().collect();
+    let excepted: Vec<_> = content
+        .windows()
+        .iter()
+        .filter(|w| camera.is_some_and(|c| c.windowID() == w.windowID()))
+        .collect();
+    SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+        SCContentFilter::alloc(),
+        display,
+        &NSArray::from_retained_slice(&apps),
+        &NSArray::from_retained_slice(&excepted),
+    )
+}
+
+pub fn thumbnail(
+    kind: &str,
+    id: u32,
+    max_width: f64,
+    camera: Option<u32>,
+) -> Result<String, String> {
     let content = shareable_content()?;
     let (filter, w, h) = unsafe {
         if kind == "window" {
@@ -373,11 +404,11 @@ pub fn thumbnail(kind: &str, id: u32, max_width: f64) -> Result<String, String> 
                 .find(|d| d.displayID() == id)
                 .ok_or("Display not found")?;
             let f = d.frame();
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &d,
-                &NSArray::new(),
-            );
+            let cam = content
+                .windows()
+                .iter()
+                .find(|w| Some(w.windowID()) == camera);
+            let filter = display_filter(&content, &d, cam.as_deref());
             (filter, f.size.width, f.size.height)
         }
     };
@@ -946,7 +977,7 @@ unsafe fn new_stream(
 }
 
 /// Starts `stream`; on failure returns (error code, message).
-unsafe fn start_stream(stream: &SCStream) -> Result<(), (isize, String)> {
+pub(crate) unsafe fn start_stream(stream: &SCStream) -> Result<(), (isize, String)> {
     let (tx, rx) = mpsc::channel::<(isize, String)>();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |err: *mut NSError| {
@@ -1155,7 +1186,7 @@ fn even(v: f64) -> usize {
 }
 
 /// Stops a stream that never became a session, keeping it alive until it has stopped.
-fn abandon_stream(stream: Retained<SCStream>) {
+pub(crate) fn abandon_stream(stream: Retained<SCStream>) {
     let keep = Mutex::new(Some(SendBox(stream.clone())));
     let block = RcBlock::new(move |_err: *mut NSError| {
         lock(&keep).take();

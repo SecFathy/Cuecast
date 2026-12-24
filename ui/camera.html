@@ -25,14 +25,14 @@
   }
   body:hover .controls { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
   body.recording .controls { display: none; }
-  /* Camera lost while recording: show nothing in the video rather than an error card. */
+  /* No picture (starting, switching or lost) while recording: show nothing in the video rather than a card. */
   body.recording.lost .bubble { opacity: 0; }
   .controls button { width: 26px; height: 26px; border-radius: 8px; border: none; background: transparent; color: white; display: grid; place-items: center; }
   .controls button:hover { background: rgba(255,255,255,.15); }
   .controls svg { width: 15px; height: 15px; }
 </style>
 </head>
-<body class="circle">
+<body class="circle lost">
   <div class="bubble">
     <video id="v" autoplay playsinline muted></video>
     <div class="placeholder" id="ph"><div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 8-6 4 6 4V8z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg><div id="phText">Starting camera…</div></div></div>
@@ -53,13 +53,36 @@
   let currentCam = null;
   let opening = null;      // device name currently being opened
   let phKey = null;
+  let off = false;         // turned off during a recording
+  let fallback = false;    // showing another camera because the chosen one is missing
   let unlocked = false;    // labels become available after the first grant
 
   function apply() {
-    document.body.className = (S.camera_shape || 'circle') + (S.camera_mirror ? ' mirror' : '') + (document.body.classList.contains('recording') ? ' recording' : '');
+    // Only the look changes here: 'recording' and 'lost' must survive.
+    const c = document.body.classList;
+    const shape = S.camera_shape || 'circle';
+    ['circle', 'rounded', 'wide'].forEach((n) => c.toggle(n, n === shape));
+    c.toggle('mirror', !!S.camera_mirror);
+  }
+
+  // Tells Cuecast whether the bubble shows a picture: a recording waits for it.
+  const report = (state) => invoke('camera_status', { state }).catch(() => {});
+  const live = () => {
+    document.getElementById('ph').style.display = 'none';
+    document.body.classList.remove('lost');
+    report('ready');
+  };
+
+  function findCamera(list, wanted) {
+    if (!wanted) return null;
+    const cams = list.filter((d) => d.kind === 'videoinput' && d.label);
+    // The exact name first: "HD Webcam" must not pick "HD Webcam Pro".
+    return cams.find((d) => d.label === wanted)
+      || cams.find((d) => d.label.includes(wanted) || wanted.includes(d.label)) || null;
   }
 
   async function startCamera() {
+    if (off) return;
     const wanted = S.camera_name || '';
     if ((stream && currentCam === wanted) || opening === wanted) return;
     opening = wanted;
@@ -67,6 +90,8 @@
     old?.getTracks().forEach((t) => t.stop());
     stream = null;
     currentCam = null;
+    document.body.classList.add('lost');
+    report('starting');
     try {
       let constraints = { video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false };
       if (!unlocked) {
@@ -75,25 +100,30 @@
         unlocked = true;
       }
       const list = await navigator.mediaDevices.enumerateDevices();
-      const match = list.find((d) => d.kind === 'videoinput' && wanted && (d.label === wanted || d.label.includes(wanted) || wanted.includes(d.label)));
+      const match = findCamera(list, wanted);
+      // Never switch to another camera in the middle of a recording: wait for this one.
+      if (wanted && !match && document.body.classList.contains('recording')) throw new Error('camera missing');
       if (match) constraints.video.deviceId = { exact: match.deviceId };
       const s = await navigator.mediaDevices.getUserMedia(constraints);
-      if (opening !== wanted || stream) { s.getTracks().forEach((t) => t.stop()); return; } // superseded
+      if (off || opening !== wanted || stream) { s.getTracks().forEach((t) => t.stop()); return; } // superseded
       stream = s;
       currentCam = wanted;
+      fallback = !!wanted && !match;
       const v = document.getElementById('v');
       v.srcObject = stream;
-      document.body.classList.remove('lost');
       // Unplugged, or taken over by another app: try to get it back.
-      s.getVideoTracks().forEach((t) => (t.onended = cameraLost));
+      s.getVideoTracks().forEach((t) => (t.onended = () => { if (stream === s) cameraLost(); }));
+      // Only a frame that is really on screen counts as a picture.
+      v.requestVideoFrameCallback(() => { if (stream === s) live(); });
       await v.play().catch(() => {});
-      document.getElementById('ph').style.display = 'none';
     } catch (e) {
+      if (off || opening !== wanted || stream) return; // superseded: a newer camera is in charge
       document.getElementById('ph').style.display = 'grid';
       setPh(e && e.name === 'NotAllowedError'
         ? 'Camera access is blocked — allow it in System Settings → Privacy & Security → Camera.'
         : 'Camera not available — it may be unplugged or in use by another app.');
       document.body.classList.add('lost');
+      report('failed');
       scheduleRetry();
     } finally {
       if (opening === wanted) opening = null;
@@ -115,11 +145,28 @@
     stream = null;
     currentCam = null;
     document.body.classList.add('lost');
+    report('failed');
     document.getElementById('ph').style.display = 'grid';
     setPh('Camera disconnected — reconnecting…');
     scheduleRetry();
   }
-  navigator.mediaDevices.addEventListener('devicechange', () => { if (!stream) startCamera(); });
+  navigator.mediaDevices.addEventListener('devicechange', async () => {
+    if (!stream) return startCamera();
+    // The chosen camera is back: stop using its stand-in (not in the middle of a recording).
+    if (!fallback || document.body.classList.contains('recording')) return;
+    const list = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    if (fallback && findCamera(list, S.camera_name)) { currentCam = null; startCamera(); }
+  });
+  // Turned off during a recording: the window stays (hidden), the camera itself stops.
+  function setOff(v) {
+    if (off === v) return;
+    off = v;
+    if (!v) return startCamera();
+    clearTimeout(retryTimer);
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null; currentCam = null; opening = null;
+    document.body.classList.add('lost');
+  }
   // Dragging the bubble during a recording shouldn't leave Cuecast with the keyboard.
   window.addEventListener('mouseup', () => {
     if (document.body.classList.contains('recording')) setTimeout(() => invoke('return_focus'), 120);
@@ -145,6 +192,8 @@
     const prevCam = S.camera_name;
     S = e.payload.settings;
     apply();
+    const patch = e.payload.patch || {};
+    if ('camera_enabled' in patch) setOff(!patch.camera_enabled);
     if (S.camera_name !== prevCam) startCamera();
   });
   window.addEventListener('beforeunload', () => stream?.getTracks().forEach((t) => t.stop()));

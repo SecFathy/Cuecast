@@ -279,7 +279,7 @@ fn tools() -> Vec<Value> {
             "Displays and windows that can be recorded, with their ids.",
             json!({}), &[], read_only()),
         tool("preview_source", "Preview a screen or window",
-            "A small screenshot of a display or window, to check it's the right one. It shows what's on screen.",
+            "A small screenshot of a display or window, to check it's the right one. It shows what a recording would show, without Cuecast's own windows.",
             json!({
                 "kind": { "type": "string", "enum": ["display", "window"] },
                 "id": { "type": "integer", "description": "From list_sources" },
@@ -618,7 +618,7 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             }
             let id = a["id"].as_u64().ok_or("\"id\" is required.")? as u32;
             let width = a["width"].as_f64().unwrap_or(800.0).clamp(160.0, 1600.0);
-            let url = capture::thumbnail(kind, id, width)?;
+            let url = capture::thumbnail(kind, id, width, crate::camera_window(app))?;
             let b64 = url
                 .split_once("base64,")
                 .map(|x| x.1)

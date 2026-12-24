@@ -4,6 +4,18 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 
 ## Unreleased
 
+### Added
+- The preview on the Record page is live, for screens, windows and areas. It shows what a recording would show: the camera bubble is included and Cuecast's own window isn't.
+- Screens, windows and their small pictures refresh by themselves while the Record page is open.
+
+### Fixed
+- Your voice now matches your lips in recordings with the camera. The camera picture always arrives a little after the sound (about 0.13 s with a built-in camera), so the voice is moved to match it, in exports with other volumes too.
+- Recording waits for the camera's first picture, so a recording without a countdown no longer opens with a "Starting camera…" card.
+- The camera bubble moves into the recorded screen or area if it was outside, where it was missing from the video without any warning.
+- Losing the camera while recording no longer switches to a different camera or shows a message in the video, and it returns when the camera does. Turning the camera off and on again while recording works.
+- When two cameras have similar names, the one you chose is used.
+- Separately kept microphone and system audio stay in time when some audio is missing, for example after a device hiccup. Everything after the gap used to play too early.
+
 ## 1.0.1 (2026-12-17)
 
 ### Added

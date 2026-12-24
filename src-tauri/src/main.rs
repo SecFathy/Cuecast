@@ -11,6 +11,7 @@ mod mcp;
 mod media;
 mod native;
 mod ownmic;
+mod preview;
 mod profiles;
 mod project;
 mod shortcuts;
@@ -19,7 +20,7 @@ mod updates;
 mod youtube;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -347,12 +348,52 @@ async fn list_sources() -> Result<capture::Sources, String> {
 }
 
 #[tauri::command]
-async fn thumbnail(kind: String, id: u32, max_width: Option<f64>) -> Result<String, String> {
+async fn thumbnail(
+    app: AppHandle,
+    kind: String,
+    id: u32,
+    max_width: Option<f64>,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        capture::thumbnail(&kind, id, max_width.unwrap_or(320.0))
+        let camera = camera_window(&app);
+        capture::thumbnail(&kind, id, max_width.unwrap_or(320.0), camera)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The camera bubble's window, while the camera is on.
+fn camera_window(app: &AppHandle) -> Option<u32> {
+    (setting(app, "camera_enabled") == true)
+        .then(|| native::window_number(app, "camera"))
+        .flatten()
+}
+
+#[tauri::command]
+async fn preview_start(app: AppHandle, kind: String, id: u32) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if app.state::<AppState>().busy.load(Ordering::SeqCst) {
+            return Err("recording".into());
+        }
+        let cursor = setting(&app, "show_cursor") != false;
+        preview::start(&kind, id, camera_window(&app), cursor)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The next preview picture; see `preview::frame`.
+#[tauri::command]
+async fn preview_frame(id: u32, after: u32) -> tauri::ipc::Response {
+    let bytes = tauri::async_runtime::spawn_blocking(move || preview::frame(id, after))
+        .await
+        .unwrap_or_default();
+    tauri::ipc::Response::new(bytes)
+}
+
+#[tauri::command]
+fn preview_stop() {
+    preview::stop();
 }
 
 #[tauri::command]
@@ -410,6 +451,91 @@ fn camera_dims(app: &AppHandle) -> (f64, f64) {
     }
 }
 
+/// What the camera bubble shows: a recording starts only once there is a picture.
+static CAMERA_STATE: AtomicU8 = AtomicU8::new(CAMERA_STARTING);
+const CAMERA_STARTING: u8 = 0;
+const CAMERA_READY: u8 = 1;
+const CAMERA_FAILED: u8 = 2;
+/// The current recording shows the camera.
+static CAMERA_IN_VIDEO: AtomicBool = AtomicBool::new(false);
+/// How much later than the voice the camera picture reaches a recording: the
+/// camera, the bubble and the screen capture each hold a frame for a while.
+/// Measured at 130 to 150 ms with a built-in camera; slightly less is used, since
+/// a voice that comes a little early is less wrong than one that comes late.
+const CAMERA_DELAY: f64 = 0.12;
+
+#[tauri::command]
+fn camera_status(state: String) {
+    let s = match state.as_str() {
+        "ready" => CAMERA_READY,
+        "failed" => CAMERA_FAILED,
+        _ => CAMERA_STARTING,
+    };
+    CAMERA_STATE.store(s, Ordering::SeqCst);
+}
+
+/// Waits (briefly) until the camera bubble shows a picture. False if it doesn't.
+fn wait_for_camera() -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match CAMERA_STATE.load(Ordering::SeqCst) {
+            CAMERA_READY => {
+                // One more moment for that picture to reach the screen.
+                std::thread::sleep(Duration::from_millis(80));
+                return true;
+            }
+            CAMERA_FAILED => return false,
+            _ => {}
+        }
+        if CANCEL_COUNTDOWN.load(Ordering::SeqCst) || std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Moves the camera bubble into the recorded screen or area when it is outside,
+/// where it would be missing from the video.
+fn bring_camera_into(app: &AppHandle, args: &StartArgs, display_id: Option<u32>) {
+    let Some(cam) = app.get_webview_window("camera") else {
+        return;
+    };
+    let (dx, dy, dw, dh) = native::display_bounds(display_id);
+    let (area, margin) = match (&args.req.area, args.req.mode.as_str()) {
+        (Some(a), "area") => ((dx + a.x, dy + a.y, a.width, a.height), (24.0, 24.0)),
+        _ => ((dx, dy, dw, dh), (48.0, 110.0)),
+    };
+    let (w, h) = camera_dims(app);
+    let now = native::window_number(app, "camera").and_then(capture::window_frame);
+    if let Some((x, y)) = camera_spot(now, (w, h), area, margin) {
+        log::info!("camera bubble was outside the recording; moving it in");
+        let _ = cam.set_position(tauri::LogicalPosition::new(x, y));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+type Rect = (f64, f64, f64, f64);
+
+/// Where the bubble (`w`×`h`, now at `now`) has to go to be inside `area`: its
+/// bottom-left corner. None if its centre is already inside.
+fn camera_spot(
+    now: Option<Rect>,
+    (w, h): (f64, f64),
+    (ax, ay, aw, ah): Rect,
+    (mx, my): (f64, f64),
+) -> Option<(f64, f64)> {
+    if let Some((x, y, cw, ch)) = now {
+        let (cx, cy) = (x + cw / 2.0, y + ch / 2.0);
+        if cx >= ax && cx < ax + aw && cy >= ay && cy < ay + ah {
+            return None;
+        }
+    }
+    // In an area smaller than the bubble plus its margin, stay as far inside as possible.
+    let x = ax + mx.min(((aw - w) / 2.0).max(0.0));
+    let y = ay + (ah - h - my).max(((ah - h) / 2.0).max(0.0));
+    Some((x, y))
+}
+
 #[tauri::command]
 fn open_camera(app: AppHandle) -> Result<(), String> {
     let (w, h) = camera_dims(&app);
@@ -418,6 +544,11 @@ fn open_camera(app: AppHandle) -> Result<(), String> {
         let _ = win.show();
         return Ok(());
     }
+    if capture::is_recording() {
+        // The recording was set up without this window, so it would never show in it.
+        return Err(i18n::tr("Turn the camera on before you start recording.").into());
+    }
+    CAMERA_STATE.store(CAMERA_STARTING, Ordering::SeqCst);
     let display_id = setting(&app, "display_id").as_u64().map(|v| v as u32);
     let (dx, dy, _dw, dh) = native::display_bounds(display_id);
     WebviewWindowBuilder::new(&app, "camera", WebviewUrl::App("camera.html".into()))
@@ -450,7 +581,13 @@ fn open_camera(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn close_camera(app: AppHandle) {
     if let Some(w) = app.get_webview_window("camera") {
-        let _ = w.close();
+        if capture::is_recording() {
+            // Only this very window can be in the video: keep it, so the camera
+            // can be turned on again. It is closed when the recording ends.
+            let _ = w.hide();
+        } else {
+            let _ = w.close();
+        }
     }
 }
 
@@ -1023,6 +1160,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         st.restart.store(false, Ordering::SeqCst);
 
         let display_id = recording_display(args);
+        preview::stop();
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.hide();
         }
@@ -1031,12 +1169,24 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         }
         if args.camera && app.get_webview_window("camera").is_none() {
             let _ = open_camera(app.clone());
-            std::thread::sleep(Duration::from_millis(400));
         }
         if !args.camera {
             close_window(&app, "camera");
         }
         let _ = app.emit("recording-state", json!({ "state": "countdown" }));
+        let camera_ready = args.camera && wait_for_camera();
+        if args.camera {
+            if CANCEL_COUNTDOWN.load(Ordering::SeqCst) {
+                return Err(CANCELLED.into());
+            }
+            if !camera_ready {
+                log::warn!("the camera shows no picture; recording anyway");
+                *capture::lock(&WARNING) = Some(i18n::tr("The camera didn’t start in time, so it may be missing from the start of this recording.").into());
+            }
+            if args.req.mode != "window" {
+                bring_camera_into(&app, args, display_id);
+            }
+        }
         if !run_countdown(&app, args.countdown, display_id) {
             return Err(CANCELLED.into());
         }
@@ -1054,6 +1204,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         let req = args.req.clone();
         match capture::start(&req, &path, camera_id) {
             Ok(w) => {
+                CAMERA_IN_VIDEO.store(camera_ready && camera_id.is_some(), Ordering::SeqCst);
                 if let Some(w) = w {
                     *capture::lock(&WARNING) = Some(w);
                 }
@@ -1118,7 +1269,10 @@ fn place_camera_in_window(app: &AppHandle, window_id: Option<u32>) {
         return;
     };
     let (_cw, ch) = camera_dims(app);
-    let _ = cam.set_position(tauri::LogicalPosition::new(x + 24.0, y + h - ch - 24.0));
+    let _ = cam.set_position(tauri::LogicalPosition::new(
+        x + preview::BUBBLE_INSET,
+        y + h - ch - preview::BUBBLE_INSET,
+    ));
     std::thread::sleep(Duration::from_millis(150));
 }
 
@@ -1417,6 +1571,44 @@ fn mix_side(
     r
 }
 
+/// Plays the voice a little later in a finished camera recording, so that it
+/// matches the lips: the camera picture always arrives after the sound. If that
+/// fails, the recording simply stays as it is.
+fn match_voice_to_camera(
+    video: &Path,
+    dir: &Path,
+    (mic, system): (Option<String>, Option<String>),
+    sys_gain: f64,
+    mic_gain: f64,
+) {
+    let Some(mic) = mic else { return };
+    let size = std::fs::metadata(video).map(|m| m.len()).unwrap_or(0);
+    if free_bytes(dir).is_some_and(|f| f < size + size / 10 + MIN_FREE_BYTES / 2) {
+        log::warn!("not enough free space to match the voice to the camera");
+        return;
+    }
+    let mut placed = vec![media::Placed {
+        kind: sideaudio::Source::Mic,
+        path: dir.join(mic),
+        offset: CAMERA_DELAY,
+    }];
+    placed.extend(system.map(|s| media::Placed {
+        kind: sideaudio::Source::System,
+        path: dir.join(s),
+        offset: 0.0,
+    }));
+    match media::remix_audio(video, &placed, sys_gain, mic_gain) {
+        Ok(()) => {
+            log::info!("voice matched to the camera picture");
+            project::update(video, |p| {
+                p.mic_delay = CAMERA_DELAY;
+                p.mic_missing_in_video = false;
+            });
+        }
+        Err(e) => log::warn!("could not match the voice to the camera: {e}"),
+    }
+}
+
 fn finalize_session(
     app: &AppHandle,
     (path, segments, cuts): (PathBuf, Vec<PathBuf>, Vec<Option<f64>>),
@@ -1603,6 +1795,7 @@ fn finalize_session(
                         }
                         let meta = media::video_meta(&path);
                         let [mic_file, sys_file] = files;
+                        let stems = (mic_file.clone(), sys_file.clone());
                         project::update(&path, |p| {
                             p.state = "ready".into();
                             p.microphone = mic_file;
@@ -1616,6 +1809,12 @@ fn finalize_session(
                             p.width = meta.width;
                             p.height = meta.height;
                         });
+                        if let (Some(dir), true) = (
+                            &project_dir,
+                            complete && CAMERA_IN_VIDEO.load(Ordering::SeqCst),
+                        ) {
+                            match_voice_to_camera(&path, dir, stems, sys_gain, mic_gain);
+                        }
                     }
                     Ok(_) => {}
                 }
@@ -1666,7 +1865,9 @@ fn finalize_session(
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                if let Some(args) = args {
+                if let Some(mut args) = args {
+                    // Turned off during the discarded take: leave it off.
+                    args.camera &= setting(&app, "camera_enabled") != false;
                     let app2 = app.clone();
                     std::thread::spawn(move || {
                         let _ = start_flow(app2, args);
@@ -1675,6 +1876,10 @@ fn finalize_session(
                 }
             }
 
+            // Turned off during the recording: it was only hidden until now.
+            if setting(&app, "camera_enabled") == false {
+                close_window(&app, "camera");
+            }
             FINALIZING.store(false, Ordering::SeqCst);
             if !QUITTING.load(Ordering::SeqCst) {
                 show_main(&app);
@@ -2303,7 +2508,7 @@ fn start_export(
                 // The video has no voice: always add the separate track.
                 let mut v: media::Stems = Vec::new();
                 if let Some(m) = &p.microphone {
-                    v.push((dir.join(m), 0.0, mv));
+                    v.push((dir.join(m), p.mic_delay, mv));
                 }
                 v.push((
                     p.system_audio
@@ -2317,7 +2522,7 @@ fn start_export(
             } else if p.volumes_adjustable && changed {
                 let mut v: media::Stems = Vec::new();
                 if let Some(m) = &p.microphone {
-                    v.push((dir.join(m), 0.0, mv));
+                    v.push((dir.join(m), p.mic_delay, mv));
                 }
                 if let Some(sa) = &p.system_audio {
                     v.push((dir.join(sa), 0.0, sv));
@@ -3079,7 +3284,12 @@ fn selftest(app: AppHandle, mode: String) {
         return;
     }
     if std::env::var("CUECAST_SELFTEST_PAUSE").is_ok() {
+        // "quiet": nothing is played.
+        let quiet = std::env::var("CUECAST_SELFTEST_PAUSE").as_deref() == Ok("quiet");
         let beep = || {
+            if quiet {
+                return;
+            }
             let _ = std::process::Command::new("afplay")
                 .arg("/System/Library/Sounds/Sosumi.aiff")
                 .status();
@@ -3407,6 +3617,7 @@ fn main() {
                         // Keep running in the menu bar.
                         api.prevent_close();
                         let _ = window.hide();
+                        preview::stop();
                     }
                     WindowEvent::Focused(true) => {
                         sync_login_state(window.app_handle());
@@ -3421,6 +3632,9 @@ fn main() {
             open_login_items,
             set_presence,
             main_window_shown,
+            preview_start,
+            preview_frame,
+            preview_stop,
             profiles::profiles_state,
             profiles::profile_save,
             profiles::profile_delete,
@@ -3462,6 +3676,7 @@ fn main() {
             open_privacy_settings,
             open_camera,
             close_camera,
+            camera_status,
             resize_camera,
             open_prompter,
             close_prompter,
@@ -3543,4 +3758,34 @@ fn main() {
         RunEvent::Exit => desktop::restore_icons(),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::camera_spot;
+
+    #[test]
+    fn bubble_goes_where_it_is_recorded() {
+        let size = (220.0, 220.0);
+        let second = (1920.0, 0.0, 1920.0, 1080.0);
+        let m = (48.0, 110.0);
+        // Already on the recorded screen: stays where the user put it.
+        assert_eq!(
+            camera_spot(Some((2500.0, 300.0, 220.0, 220.0)), size, second, m),
+            None
+        );
+        // On another screen, or not found: moves to the bottom-left corner.
+        let corner = Some((1968.0, 750.0));
+        assert_eq!(
+            camera_spot(Some((48.0, 750.0, 220.0, 220.0)), size, second, m),
+            corner
+        );
+        assert_eq!(camera_spot(None, size, second, m), corner);
+        // An area hardly larger than the bubble: centred.
+        let area = (100.0, 100.0, 240.0, 230.0);
+        assert_eq!(
+            camera_spot(None, size, area, (24.0, 24.0)),
+            Some((110.0, 105.0))
+        );
+    }
 }

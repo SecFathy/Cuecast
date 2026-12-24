@@ -87,6 +87,7 @@
     'Window': 'نافذة',
     'Area': 'منطقة',
     'Preview': 'معاينة',
+    'Live': 'مباشر',
     'Displays': 'الشاشات',
     'Windows': 'النوافذ',
     'Search windows': 'البحث في النوافذ',
