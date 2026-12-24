@@ -329,7 +329,7 @@ fn tools() -> Vec<Value> {
         tool("get_settings", "Get settings", "All settings, including the teleprompter script.",
             json!({}), &[], read_only()),
         tool("update_settings", "Change settings",
-            "Changes settings. Give only what changes. Keys: format (mp4|mov), quality (maximum|high|balanced|small), resolution (native|2160|1440|1080|720), codec (h264|hevc), fps (30|60), show_cursor, show_clicks, countdown (0|3|5), hide_icons, system_audio, system_volume and mic_volume (0-200), mic_id, camera_enabled, camera_id, camera_shape (circle|rounded|wide), camera_size (140-420), camera_mirror, mode, display_id, window_id, area, export_preset (original|high|medium|low) and export_codec (h264|hevc) for the next export, prompter {font_size 18-72, speed 5-100, line_height 1.1-2.2, opacity 0.3-1, align left|center, mirror, auto_start, guide, width, height}, language (system|en|ar), show_in_menu_bar, show_in_dock (one must stay on), open_at_login, output_dir (the recordings folder: an absolute path, created if missing; ask the user first), claude_control (false only: turns off control by AI apps and ends this connection; ask the user first). The script changes with set_script, shortcuts with set_shortcut.",
+            "Changes settings. Give only what changes. Keys: format (mp4|mov), quality (maximum|high|balanced|small), resolution (native|2160|1440|1080|720), codec (h264|hevc), fps (30|60), show_cursor, show_clicks, countdown (0|3|5), hide_icons, system_audio, system_volume and mic_volume (0-200), mic_id, camera_enabled, camera_id, camera_shape (circle|rounded|wide), camera_size (140-420), camera_mirror, mode, display_id, window_id, area, export_preset (original|high|medium|low) and export_codec (h264|hevc) for the next export, prompter {font_size 18-72, speed 5-100, line_height 1.1-2.2, opacity 0.3-1, align left|center, mirror, auto_start, guide, width, height}, language (system|en|ar), show_in_menu_bar, show_in_dock (one must stay on), open_at_login, output_dir (the recordings folder: an absolute path, created if missing; Cuecast asks the user to allow it), claude_control (false only: turns off control by AI apps and ends this connection; ask the user first). The script changes with set_script, shortcuts with set_shortcut.",
             json!({ "settings": { "type": "object" } }), &["settings"], action()),
         tool("get_shortcuts", "Get keyboard shortcuts", "The global keyboard shortcuts.", json!({}), &[], read_only()),
         tool("set_shortcut", "Change a keyboard shortcut",
@@ -725,7 +725,13 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             data(&s)
         }
         "update_settings" => {
-            let mut patch = check_settings(a.get("settings").unwrap_or(&Value::Null))?;
+            let settings = a.get("settings").unwrap_or(&Value::Null);
+            if !settings["output_dir"].is_null()
+                && (crate::capture::is_recording() || state().busy.load(Ordering::SeqCst))
+            {
+                return Err("The recordings folder can't change while recording.".into());
+            }
+            let mut patch = check_settings(settings)?;
             let o = patch.as_object_mut().ok_or("Nothing to change.")?;
             let display = o.get("display_id").and_then(Value::as_u64);
             attach_area(app, o, display)?;
@@ -737,6 +743,13 @@ fn run(app: &AppHandle, name: &str, a: &Value) -> Out {
             };
             if !shown("show_in_menu_bar") && !shown("show_in_dock") {
                 return Err("Cuecast has to stay in the menu bar or in the Dock.".into());
+            }
+            // It decides which videos AI apps can reach, so only the user can allow it.
+            if let Some(dir) = o.get("output_dir").and_then(Value::as_str) {
+                let now = crate::output_dir(app);
+                if std::fs::canonicalize(&now).unwrap_or(now) != Path::new(dir) {
+                    ask_for_folder(app, dir)?;
+                }
             }
             let presence = o.contains_key("show_in_menu_bar") || o.contains_key("show_in_dock");
             let mut changed = patch.clone();
@@ -1333,6 +1346,69 @@ fn save(app: &AppHandle, patch: Value) {
 
 fn refresh(app: &AppHandle) {
     let _ = app.emit_to("main", "mcp-refresh", ());
+}
+
+/// Asks the user whether AI apps may move the recordings folder to `dir`. An answer
+/// that comes after the tool call has to end still counts: Allow then changes it.
+fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    const DENIED: &str =
+        "The user didn't allow changing the recordings folder. Nothing was changed.";
+    #[cfg(debug_assertions)]
+    if let Ok(answer) = std::env::var("CUECAST_DEBUG_ASK") {
+        return if answer == "allow" {
+            Ok(())
+        } else {
+            Err(DENIED.into())
+        };
+    }
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return Err("Cuecast is already asking the user about the recordings folder.".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (handle, folder) = (app.clone(), dir.to_string());
+    let allow = crate::i18n::tr("Allow");
+    let message = format!(
+        "{}\n\n{}",
+        crate::i18n::tr("An AI app wants to use this folder for recordings. AI apps will be able to open, export, upload and delete the videos in it."),
+        crate::i18n::ltr(dir)
+    );
+    // rfd itself, not Tauri's dialog plugin: the plugin reports a dialog that was
+    // closed without an answer (Cuecast quitting) as its second button, Allow.
+    let shown = app.run_on_main_thread(move || {
+        let answer = rfd::AsyncMessageDialog::new()
+            .set_title("Cuecast")
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Warning)
+            // The first is the default: a stray Enter while typing must not allow it.
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                crate::i18n::tr("Don’t Allow").into(),
+                allow.into(),
+            ))
+            .show();
+        std::thread::spawn(move || {
+            let answer = block(answer);
+            let yes = matches!(answer, rfd::MessageDialogResult::Custom(b) if b == allow);
+            log::info!("recordings folder change allowed: {yes}");
+            ASKING.store(false, Ordering::SeqCst);
+            if tx.send(yes).is_err() && yes {
+                save(&handle, json!({ "output_dir": folder }));
+            }
+        });
+    });
+    if let Err(e) = shown {
+        ASKING.store(false, Ordering::SeqCst);
+        return Err(e.to_string());
+    }
+    // Every tool has to answer within a minute.
+    let answer = rx
+        .recv_timeout(Duration::from_secs(45))
+        .or_else(|_| rx.try_recv());
+    match answer {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(DENIED.into()),
+        Err(_) => Err("Cuecast is asking the user to allow this folder, and they haven't answered yet. Nothing was changed. If they allow it later, the folder changes then: check with get_settings.".into()),
+    }
 }
 
 /// A recordings folder an AI app asked for: absolute, created if missing, and

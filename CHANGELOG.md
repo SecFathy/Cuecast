@@ -33,6 +33,7 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 - Opening a video that was moved or deleted shows a message, a camera that can't be turned on switches back off, closing the course form no longer stops another Google sign-in, and Cuecast says so when settings can't be saved.
 - The install script no longer waits for the helper that AI apps use.
 - Cuecast no longer says Screen Recording is denied when macOS refuses for a moment although it is allowed.
+- An AI app can no longer change the recordings folder by itself: Cuecast shows you the folder and asks first.
 - Updates must be signed for the exact version they claim to be.
 
 ## 1.0.1 (2026-12-17)

@@ -95,6 +95,11 @@ fn arabic(en: &str) -> Option<&'static str> {
         "A video is still being exported. If you quit now, the export is cancelled." => {
             "لا يزال تصدير فيديو جاريًا. إذا أنهيت التطبيق الآن فسيُلغى التصدير."
         }
+        "An AI app wants to use this folder for recordings. AI apps will be able to open, export, upload and delete the videos in it." => {
+            "يريد أحد تطبيقات الذكاء الاصطناعي استخدام هذا المجلد للتسجيلات. ستتمكن هذه التطبيقات من فتح مقاطع الفيديو الموجودة فيه وتصديرها ورفعها وحذفها."
+        }
+        "Allow" => "سماح",
+        "Don’t Allow" => "عدم السماح",
         "Quit" => "إنهاء",
         "Keep Exporting" => "متابعة التصدير",
         "Check for Updates…" => "البحث عن تحديثات…",
@@ -168,6 +173,9 @@ mod tests {
             "That profile no longer exists.",
             "Another profile is being applied. Try again in a moment.",
             "A video is still being exported. If you quit now, the export is cancelled.",
+            "An AI app wants to use this folder for recordings. AI apps will be able to open, export, upload and delete the videos in it.",
+            "Allow",
+            "Don’t Allow",
             "Quit",
             "Keep Exporting",
             "Check for Updates…",

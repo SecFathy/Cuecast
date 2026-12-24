@@ -670,6 +670,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-service-management",
  "reqwest",
+ "rfd",
  "rustls",
  "security-framework",
  "serde",

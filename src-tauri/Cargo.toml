@@ -34,6 +34,8 @@ objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
+# The dialog library that tauri-plugin-dialog uses (keep the same version).
+rfd = { version = "0.18", default-features = false }
 objc2-app-kit = { version = "0.3"}
 objc2-screen-capture-kit = { version = "0.3"}
 objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "objc2-avf-audio", "objc2-core-graphics", "objc2-core-foundation", "block2", "objc2-core-video", "objc2-core-audio-types"] }
