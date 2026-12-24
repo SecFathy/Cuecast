@@ -9,6 +9,7 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 - Screens, windows and their small pictures refresh by themselves while the Record page is open.
 
 ### Fixed
+- The camera no longer turns black or freezes in recordings. The microphone level on the Record page cut the camera off each time Cuecast's window became active; the two now work side by side, and the camera bubble reconnects by itself if it is ever cut off.
 - Your voice now matches your lips in recordings with the camera. The camera picture always arrives a little after the sound (about 0.13 s with a built-in camera), so the voice is moved to match it, in exports with other volumes too.
 - Recording waits for the camera's first picture, so a recording without a countdown no longer opens with a "Starting camera…" card.
 - The camera bubble moves into the recorded screen or area if it was outside, where it was missing from the video without any warning.

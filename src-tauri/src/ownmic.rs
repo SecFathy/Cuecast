@@ -7,12 +7,17 @@
 //! buffers go to `sideaudio`, which keeps them as a backup microphone track per
 //! segment; when the screen recorder's own microphone audio is missing, the
 //! backup is mixed into the movie when recording stops.
+//!
+//! The Record page's level meter listens here too (`meter_*`). It must not use
+//! the web view's microphone: WebKit lets only one page capture at a time, so
+//! that would cut off the camera bubble's picture.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, AllocAnyThread};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
 use objc2_av_foundation::*;
 use objc2_avf_audio::{
     AVFormatIDKey, AVLinearPCMBitDepthKey, AVLinearPCMIsBigEndianKey, AVLinearPCMIsFloatKey,
@@ -27,6 +32,7 @@ use crate::media::{num_f64, num_u32, settings_dict};
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "CuecastOwnMicDelegate"]
+    #[ivars = bool]
     struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
@@ -39,7 +45,13 @@ define_class!(
             buffer: &CMSampleBuffer,
             _c: &AVCaptureConnection,
         ) {
-            if unsafe { buffer.is_valid() && buffer.data_is_ready() } {
+            if !unsafe { buffer.is_valid() && buffer.data_is_ready() } {
+                return;
+            }
+            if *self.ivars() {
+                let peak = unsafe { crate::capture::peak_level(buffer) };
+                METER_PEAK.fetch_max(peak.max(0.0).to_bits(), Ordering::Relaxed);
+            } else {
                 crate::sideaudio::on_own_mic(buffer);
             }
         }
@@ -47,13 +59,15 @@ define_class!(
 );
 
 impl Delegate {
-    fn new() -> Retained<Self> {
-        let this = Self::alloc().set_ivars(());
+    /// `meter`: only measures the level, for the Record page.
+    fn new(meter: bool) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(meter);
         unsafe { msg_send![super(this), init] }
     }
 }
 
 struct Running {
+    device: Retained<AVCaptureDevice>,
     session: Retained<AVCaptureSession>,
     _output: Retained<AVCaptureAudioDataOutput>,
     _delegate: Retained<Delegate>,
@@ -64,6 +78,11 @@ static RUNNING: Mutex<Option<SendBox<Running>>> = Mutex::new(None);
 /// Starts recording microphone `mic` ("default" or a device id).
 pub fn start(mic: &str) -> Result<(), String> {
     stop();
+    *lock(&RUNNING) = Some(open(mic, false)?);
+    Ok(())
+}
+
+fn open(mic: &str, meter: bool) -> Result<SendBox<Running>, String> {
     unsafe {
         let audio = AVMediaTypeAudio.ok_or("no audio type")?;
         let device = if mic == "default" {
@@ -94,7 +113,7 @@ pub fn start(mic: &str) -> Result<(), String> {
             return Err("cannot read this microphone".into());
         }
         session.addOutput(&output);
-        let delegate = Delegate::new();
+        let delegate = Delegate::new(meter);
         let queue = dispatch2::DispatchQueue::new("app.cuecast.ownmic", None);
         output.setSampleBufferDelegate_queue(
             Some(ProtocolObject::from_ref(&*delegate)),
@@ -104,13 +123,13 @@ pub fn start(mic: &str) -> Result<(), String> {
         if !session.isRunning() {
             return Err("the microphone didn’t start".into());
         }
-        *lock(&RUNNING) = Some(SendBox(Running {
+        Ok(SendBox(Running {
+            device,
             session,
             _output: output,
             _delegate: delegate,
-        }));
+        }))
     }
-    Ok(())
 }
 
 pub fn is_running() -> bool {
@@ -124,5 +143,51 @@ pub fn is_running() -> bool {
 pub fn stop() {
     if let Some(r) = lock(&RUNNING).take() {
         unsafe { r.0.session.stopRunning() };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Level meter
+// ---------------------------------------------------------------------------
+
+/// The running meter and its number.
+static METER: Mutex<Option<(u32, SendBox<Running>)>> = Mutex::new(None);
+static METER_ID: AtomicU32 = AtomicU32::new(0);
+/// Highest peak since it was last read (f32 bits).
+static METER_PEAK: AtomicU32 = AtomicU32::new(0);
+
+/// Starts measuring microphone `mic`, instead of any earlier one. Returns the
+/// meter's number.
+pub fn meter_start(mic: &str) -> Result<u32, String> {
+    let mut meter = lock(&METER);
+    if let Some((_, r)) = meter.take() {
+        unsafe { r.0.session.stopRunning() };
+    }
+    METER_PEAK.store(0, Ordering::Relaxed);
+    let r = open(mic, true)?;
+    let id = METER_ID.fetch_add(1, Ordering::Relaxed) + 1;
+    *meter = Some((id, r));
+    Ok(id)
+}
+
+/// The peak (0 to 1) since the last call. None once meter `id` has ended, for
+/// example because the microphone was unplugged.
+pub fn meter_level(id: u32) -> Option<f32> {
+    let meter = lock(&METER);
+    let (now, r) = meter.as_ref()?;
+    let alive = unsafe { r.0.session.isRunning() && r.0.device.isConnected() };
+    (*now == id && alive).then(|| f32::from_bits(METER_PEAK.swap(0, Ordering::Relaxed)))
+}
+
+/// Stops meter `id`, or whichever runs (None).
+pub fn meter_stop(id: Option<u32>) {
+    let mut meter = lock(&METER);
+    if meter
+        .as_ref()
+        .is_some_and(|(now, _)| id.is_none_or(|id| id == *now))
+    {
+        if let Some((_, r)) = meter.take() {
+            unsafe { r.0.session.stopRunning() };
+        }
     }
 }

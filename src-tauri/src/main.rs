@@ -396,6 +396,40 @@ fn preview_stop() {
     preview::stop();
 }
 
+/// Starts the Record page's microphone meter. Fails with "blocked" without access.
+#[tauri::command]
+async fn mic_meter_start(app: AppHandle, mic: String) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let allowed = match media::permissions().microphone.as_str() {
+            "granted" => true,
+            "prompt" => media::request_permission("microphone"),
+            _ => false,
+        };
+        if !allowed {
+            return Err("blocked".into());
+        }
+        if app.state::<AppState>().busy.load(Ordering::SeqCst) || capture::is_recording() {
+            return Err("recording".into());
+        }
+        ownmic::meter_start(&mic)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The microphone's peak since the last call; null when the meter has ended.
+#[tauri::command]
+async fn mic_meter_level(id: u32) -> Option<f32> {
+    tauri::async_runtime::spawn_blocking(move || ownmic::meter_level(id))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn mic_meter_stop(id: u32) {
+    let _ = tauri::async_runtime::spawn_blocking(move || ownmic::meter_stop(Some(id))).await;
+}
+
 #[tauri::command]
 async fn list_devices() -> media::Devices {
     tauri::async_runtime::spawn_blocking(media::list_devices)
@@ -1161,6 +1195,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
 
         let display_id = recording_display(args);
         preview::stop();
+        ownmic::meter_stop(None);
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.hide();
         }
@@ -3635,6 +3670,9 @@ fn main() {
             preview_start,
             preview_frame,
             preview_stop,
+            mic_meter_start,
+            mic_meter_level,
+            mic_meter_stop,
             profiles::profiles_state,
             profiles::profile_save,
             profiles::profile_delete,

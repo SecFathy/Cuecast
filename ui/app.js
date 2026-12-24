@@ -571,7 +571,9 @@ $('#camEnabled').onchange = async (e) => {
 // It runs only while the Record page is in front (so the mic isn't held open in
 // the background). Bluetooth headsets drop to call quality while their mic is
 // open, so for those it runs only on request (Test), for 10 s.
-let meter = { stream: null, ctx: null, raf: 0 };
+// Measured by the app itself, never with getUserMedia: WebKit lets one page capture
+// at a time, so listening here would cut off the camera bubble's picture.
+let meter = { id: 0 };
 let meterGen = 0;
 let meterTimer = 0;
 const WAVE_BARS = 48;
@@ -592,10 +594,8 @@ function stopMeter() {
   meterGen++;
   clearTimeout(meterTimer);
   meterTimer = 0;
-  cancelAnimationFrame(meter.raf);
-  meter.stream?.getTracks().forEach((t) => t.stop());
-  meter.ctx?.close().catch(() => {});
-  meter = { stream: null, ctx: null, raf: 0 };
+  if (meter.id) invoke('mic_meter_stop', { id: meter.id }).catch(() => {});
+  meter = { id: 0 };
   waveHist.fill(0);
   drawMicWave();
   $('#micTest').textContent = tr('Test');
@@ -630,7 +630,7 @@ function drawMicWave() {
 async function startMeter(manual = false) {
   const want = manual ? (!!S.mic_id && state === 'idle' && !document.hidden) : meterWanted();
   $('#micMeterWrap').classList.toggle('hidden', !S.mic_id);
-  if (meter.stream && want && !manual) return; // already running
+  if (meter.id && want && !manual) return; // already running
   stopMeter();
   if (!want) return;
   const gen = meterGen;
@@ -640,75 +640,42 @@ async function startMeter(manual = false) {
   // back to the automatic mode.
   if (manual) meterTimer = setTimeout(() => { stopMeter(); startMeter(false); }, 10000);
   try {
-    let constraints = { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } };
-    if (S.mic_id !== 'default') {
-      const name = (devices.microphones.find((m) => m.id === S.mic_id) || {}).name;
-      const find = (l) => l.find((d) => d.kind === 'audioinput' && name && d.label && (d.label === name || d.label.includes(name) || name.includes(d.label)));
-      let list = await navigator.mediaDevices.enumerateDevices();
-      if (!list.some((d) => d.kind === 'audioinput' && d.label)) {
-        // Device names are only available after the first microphone access.
-        const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
-        probe.getTracks().forEach((t) => t.stop());
-        list = await navigator.mediaDevices.enumerateDevices();
-      }
-      if (gen !== meterGen) return; // superseded
-      const match = find(list);
-      if (!match) {
-        // Never show the level of a different (default) microphone.
-        $('#micTest').textContent = tr('Test');
-        setMicStatus(tr('Can’t check this microphone — is it connected?'), 'bad');
-        return;
-      }
-      constraints.audio.deviceId = { exact: match.deviceId };
-    }
-    const stream = await navigator.mediaDevices.getUserMedia(constraints);
-    if (gen !== meterGen) { stream.getTracks().forEach((t) => t.stop()); return; } // superseded
-    const ctx = new AudioContext();
-    const src = ctx.createMediaStreamSource(stream);
-    const an = ctx.createAnalyser();
-    an.fftSize = 2048;
-    src.connect(an);
-    const buf = new Float32Array(an.fftSize);
-    meter = { stream, ctx, raf: 0 };
+    const id = await invoke('mic_meter_start', { mic: S.mic_id });
+    if (gen !== meterGen) { invoke('mic_meter_stop', { id }).catch(() => {}); return; } // superseded
+    meter = { id };
     meterStats = { since: performance.now(), loud: 0, clip: 0, last: 0 };
-    stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (gen === meterGen) { stopMeter(); setMicStatus(tr('The microphone was disconnected'), 'bad'); } });
-    let lastPush = 0;
-    const tick = (t) => {
+    while (gen === meterGen) {
+      const level = await invoke('mic_meter_level', { id });
       if (gen !== meterGen) return;
-      an.getFloatTimeDomainData(buf);
-      let peak = 0;
-      for (const v of buf) { const a = Math.abs(v); if (a > peak) peak = a; }
-      peak *= (S.mic_volume ?? 100) / 100; // as it will sound in the recording
-      if (t - lastPush > 45) {
-        lastPush = t;
-        const level = Math.min(1, Math.max(0, (20 * Math.log10(peak + 1e-6) + 54) / 54));
-        waveHist.shift(); waveHist.push(level);
-        drawMicWave();
-        // Friendly verdict over the last few seconds.
-        const now = performance.now();
-        if (peak > 0.012) meterStats.loud = now;
-        if (peak >= 0.99) meterStats.clip = now;
-        if (now - meterStats.last > 400) {
-          meterStats.last = now;
-          const vol = S.mic_volume ?? 100;
-          if (vol === 0) setMicStatus(tr('Muted by the volume slider'), 'warn');
-          else if (now - meterStats.clip < 1500) setMicStatus(tr('Too loud — lower the volume'), 'bad');
-          else if (now - meterStats.loud < 2500) setMicStatus(tr('Working — sounds good'), 'good');
-          else if (now - meterStats.since > 3000) setMicStatus(tr('Very quiet — say something, or check the mic'), 'warn');
-        }
-      }
-      meter.raf = requestAnimationFrame(tick);
-    };
-    meter.raf = requestAnimationFrame(tick);
+      if (level === null) { stopMeter(); setMicStatus(tr('The microphone was disconnected'), 'bad'); return; }
+      showLevel(level * (S.mic_volume ?? 100) / 100); // as it will sound in the recording
+      await new Promise((r) => setTimeout(r, 45));
+    }
   } catch (e) {
     if (gen !== meterGen) return;
-    $('#micTest').textContent = tr('Test');
-    const blocked = e && e.name === 'NotAllowedError';
+    stopMeter();
+    const blocked = String(e) === 'blocked';
     setMicStatus(tr(blocked ? 'Microphone access is blocked' : 'Couldn’t open this microphone'), 'bad');
     if (manual) showError(tr(blocked
       ? 'Microphone access is blocked. Allow it in System Settings → Privacy & Security → Microphone.'
       : 'Couldn’t open this microphone. It may be unplugged or in use by another app.'));
   }
+}
+function showLevel(peak) {
+  const level = Math.min(1, Math.max(0, (20 * Math.log10(peak + 1e-6) + 54) / 54));
+  waveHist.shift(); waveHist.push(level);
+  drawMicWave();
+  // Friendly verdict over the last few seconds.
+  const now = performance.now();
+  if (peak > 0.012) meterStats.loud = now;
+  if (peak >= 0.99) meterStats.clip = now;
+  if (now - meterStats.last <= 400) return;
+  meterStats.last = now;
+  const vol = S.mic_volume ?? 100;
+  if (vol === 0) setMicStatus(tr('Muted by the volume slider'), 'warn');
+  else if (now - meterStats.clip < 1500) setMicStatus(tr('Too loud — lower the volume'), 'bad');
+  else if (now - meterStats.loud < 2500) setMicStatus(tr('Working — sounds good'), 'good');
+  else if (now - meterStats.since > 3000) setMicStatus(tr('Very quiet — say something, or check the mic'), 'warn');
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopMeter(); else startMeter(false); });
 window.addEventListener('blur', () => { if (!meterTimer) stopMeter(); });
@@ -722,9 +689,9 @@ navigator.mediaDevices?.addEventListener('devicechange', debounce(async () => {
   renderCameraOptions();
   renderVolumes();
   renderSummary();
-  if (!meter.stream) startMeter(false);
+  if (!meter.id) startMeter(false);
 }, 600));
-$('#micTest').onclick = () => (meter.stream ? stopMeter() : startMeter(true));
+$('#micTest').onclick = () => (meter.id ? stopMeter() : startMeter(true));
 
 function renderMics(persist = true) {
   const sel = $('#micSelect');
@@ -1734,7 +1701,7 @@ function repaintLanguage() {
   paintPrompterButtons();
   updateWordStats();
   if (!scListening) scMessage('');
-  if (meter.stream) $('#micTest').textContent = tr('Stop');
+  if (meter.id) $('#micTest').textContent = tr('Stop');
   else startMeter(false);
   if (exp.plan && $('#exportOverlay').classList.contains('show')) renderExportPresets();
   paintUpdates();

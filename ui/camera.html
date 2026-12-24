@@ -113,6 +113,9 @@
       v.srcObject = stream;
       // Unplugged, or taken over by another app: try to get it back.
       s.getVideoTracks().forEach((t) => (t.onended = () => { if (stream === s) cameraLost(); }));
+      // Cut off without ending (WebKit does this when another page starts capturing):
+      // the picture is black or frozen from here on, so open the camera again.
+      s.getVideoTracks().forEach((t) => (t.onmute = () => { if (stream === s) cameraMuted(s); }));
       // Only a frame that is really on screen counts as a picture.
       v.requestVideoFrameCallback(() => { if (stream === s) live(); });
       await v.play().catch(() => {});
@@ -140,6 +143,15 @@
   function scheduleRetry() {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => { if (!stream) startCamera(); }, 2500);
+  }
+  function cameraMuted(s) {
+    document.body.classList.add('lost');
+    report('starting');
+    setTimeout(() => {
+      if (stream !== s || off) return;
+      if (s.getVideoTracks().some((t) => t.muted)) { currentCam = null; startCamera(); }
+      else document.getElementById('v').requestVideoFrameCallback(() => { if (stream === s) live(); });
+    }, 150);
   }
   function cameraLost() {
     stream = null;
