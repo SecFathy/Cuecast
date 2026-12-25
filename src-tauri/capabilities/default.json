@@ -7,7 +7,8 @@
     "camera",
     "prompter",
     "hud",
-    "area"
+    "area",
+    "bar"
   ],
   "permissions": [
     "core:default",

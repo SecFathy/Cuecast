@@ -431,6 +431,11 @@ async fn mic_meter_stop(id: u32) {
 }
 
 #[tauri::command]
+async fn mic_meter_stop_all() {
+    let _ = tauri::async_runtime::spawn_blocking(|| ownmic::meter_stop(None)).await;
+}
+
+#[tauri::command]
 async fn list_devices() -> media::Devices {
     tauri::async_runtime::spawn_blocking(media::list_devices)
         .await
@@ -758,8 +763,10 @@ fn select_area(app: AppHandle, display_id: Option<u32>) -> Result<(), String> {
             click_through: false,
         },
     );
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
+    for label in ["main", "bar"] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.hide();
+        }
     }
     if let Some(w) = app.get_webview_window("area") {
         let _ = w.set_focus();
@@ -772,7 +779,13 @@ fn finish_area(app: AppHandle, area: Option<Value>) {
     if let Some(w) = app.get_webview_window("area") {
         let _ = w.close();
     }
-    show_main(&app);
+    // Back to where the selection was started from.
+    if let Some(bar) = app.get_webview_window("bar") {
+        let _ = bar.show();
+        let _ = bar.set_focus();
+    } else {
+        show_main(&app);
+    }
     let _ = app.emit("area-selected", area);
 }
 
@@ -783,6 +796,7 @@ fn finish_area(app: AppHandle, area: Option<Value>) {
 static MAIN_SHOWN: AtomicBool = AtomicBool::new(false);
 
 fn show_main(app: &AppHandle) {
+    shut_bar(app);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -791,6 +805,68 @@ fn show_main(app: &AppHandle) {
             let _ = app.emit_to("main", "main-shown", ());
         }
     }
+}
+
+/// Closes the recorder bar, which stands in for the main window.
+fn shut_bar(app: &AppHandle) {
+    if app.get_webview_window("bar").is_some() {
+        ownmic::meter_stop(None);
+        close_window(app, "bar");
+    }
+}
+
+/// Shows the recorder bar: a small floating window to choose what to record and
+/// start, in place of the main window.
+#[tauri::command]
+fn open_bar(app: AppHandle) -> Result<(), String> {
+    if capture::is_recording()
+        || app.state::<AppState>().busy.load(Ordering::SeqCst)
+        || FINALIZING.load(Ordering::SeqCst)
+    {
+        return Err("Cuecast is already recording".into());
+    }
+    if let Some(w) = app.get_webview_window("bar") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let display_id = setting(&app, "display_id").as_u64().map(|v| v as u32);
+    let (dx, dy, dw, dh) = native::display_bounds(display_id);
+    let (w, h) = (884.0_f64.min(dw), 74.0);
+    WebviewWindowBuilder::new(&app, "bar", WebviewUrl::App("bar.html".into()))
+        .title("Recorder Bar")
+        .inner_size(w, h)
+        .position(dx + (dw - w) / 2.0, dy + dh - h - 96.0)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible_on_all_workspaces(true)
+        .focused(true)
+        .accept_first_mouse(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    make_overlay(
+        &app,
+        "bar",
+        OverlayOptions {
+            exclude_from_capture: true,
+            level: LEVEL_STATUS + 1,
+            click_through: false,
+        },
+    );
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    preview::stop();
+    Ok(())
+}
+
+#[tauri::command]
+fn close_bar(app: AppHandle) {
+    show_main(&app);
 }
 
 #[tauri::command]
@@ -1214,6 +1290,7 @@ fn start_inner(app: &AppHandle, args: &StartArgs) -> Result<String, String> {
         let display_id = recording_display(args);
         preview::stop();
         ownmic::meter_stop(None);
+        close_window(&app, "bar");
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.hide();
         }
@@ -2097,6 +2174,17 @@ fn ask_to_quit(app: &AppHandle) {
         return;
     }
     let handle = app.clone();
+    let answered = move |quit: bool| {
+        ASKING.store(false, Ordering::SeqCst);
+        if quit {
+            graceful_quit(&handle);
+        }
+    };
+    #[cfg(debug_assertions)]
+    if let Ok(answer) = std::env::var("CUECAST_DEBUG_QUIT") {
+        log::info!("quit question answered: {answer}");
+        return answered(answer == "quit");
+    }
     app.dialog()
         .message(i18n::tr(
             "A video is still being exported. If you quit now, the export is cancelled.",
@@ -2107,12 +2195,7 @@ fn ask_to_quit(app: &AppHandle) {
             i18n::tr("Quit").into(),
             i18n::tr("Keep Exporting").into(),
         ))
-        .show(move |quit| {
-            ASKING.store(false, Ordering::SeqCst);
-            if quit {
-                graceful_quit(&handle);
-            }
-        });
+        .show(answered);
 }
 
 /// Whether quitting has to wait: for a recording, or for the user's answer.
@@ -3051,6 +3134,7 @@ fn debug_ui() -> Value {
         "focus": std::env::var("CUECAST_DEBUG_FOCUS").ok(),
         "click": std::env::var("CUECAST_DEBUG_CLICK").ok(),
         "key": std::env::var("CUECAST_DEBUG_KEY").ok(),
+        "bar": std::env::var("CUECAST_DEBUG_BAR").ok(),
         "export": std::env::var("CUECAST_DEBUG_EXPORT").ok(),
         "noanim": std::env::var("CUECAST_DEBUG_NOANIM").is_ok(),
     })
@@ -3253,6 +3337,13 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         None::<&str>,
     )?;
+    let bar = MenuItem::with_id(
+        app,
+        "tray-bar",
+        i18n::tr("Show Recorder Bar"),
+        true,
+        None::<&str>,
+    )?;
     let folder = MenuItem::with_id(
         app,
         "tray-folder",
@@ -3285,6 +3376,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &prompter,
             &PredefinedMenuItem::separator(app)?,
             &show,
+            &bar,
             &folder,
             &PredefinedMenuItem::separator(app)?,
             &at_login,
@@ -3519,6 +3611,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
                 let _ = toggle_prompter(app.clone());
             }
             "tray-show" => show_main(app),
+            "tray-bar" => {
+                if let Err(e) = open_bar(app.clone()) {
+                    log::info!("recorder bar: {e}");
+                }
+            }
             "tray-folder" => open_output_dir(app.clone()),
             "tray-login" => tray_login_clicked(app),
             "tray-update" => menu_action(app, "update"),
@@ -3994,6 +4091,9 @@ fn main() {
             mic_meter_start,
             mic_meter_level,
             mic_meter_stop,
+            mic_meter_stop_all,
+            open_bar,
+            close_bar,
             profiles::profiles_state,
             profiles::profile_save,
             profiles::profile_delete,

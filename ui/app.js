@@ -624,7 +624,7 @@ function drawMicWave() {
   for (let i = 0; i < WAVE_BARS; i++) {
     const v = waveHist[i];
     const bh = Math.max(6, v * (h - 2));
-    g.fillStyle = v > 0.963 ? '#e5383b' : v > 0.889 ? '#f5b400' : v > 0.02 ? '#22b455' : '#ddd6ec';
+    g.fillStyle = v > 0.963 ? '#ff6b61' : v > 0.889 ? '#f5b83d' : v > 0.02 ? '#32c766' : '#55565e';
     g.globalAlpha = 0.45 + 0.55 * (i / WAVE_BARS); // older bars fade
     g.beginPath(); g.roundRect(i * step + (step - bw) / 2, (h - bh) / 2, bw, bh, bw / 2); g.fill();
   }
@@ -875,6 +875,7 @@ async function startRecordingInner() {
   }
 }
 $('#recordBtn').onclick = () => startRecording();
+$('#openBar').onclick = () => invoke('open_bar').catch(showError);
 
 // ------------------------------------------------------------------ teleprompter page
 function words(t) { return (t.trim().match(/\S+/g) || []).length; }
@@ -1571,6 +1572,9 @@ listen('mcp-refresh', async () => {
   await refreshFromSettings();
   loadLibrary(); // the recordings folder may have changed
 });
+// The recorder bar changed settings, or something went wrong there.
+listen('bar-changed', refreshFromSettings);
+listen('bar-error', async (e) => { await surface(); showError(e.payload); });
 listen('mcp-go', async (e) => { go(e.payload); });
 listen('area-selected', async (e) => {
   if (!e.payload) return;

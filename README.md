@@ -42,6 +42,7 @@ A native macOS screen recorder for teachers and creators, with a teleprompter th
 - **A display, a window or an area**, with 16:9, 4:3, 1:1 and 9:16 presets for areas. Window recordings with the camera on follow the window when you move it.
 - **Camera bubble**: circle, rounded or wide, resizable and mirrored. Drag it anywhere; it's part of the video.
 - **Pause and resume** without re-encoding. Paused time is cut out of the final video.
+- **Recorder bar**: choose what to record, the camera, the microphone and system audio, and start, all from a small bar that floats over your other apps.
 - **Recording bar** with timer, pause, stop, restart, discard and teleprompter controls, plus a menu bar icon and an optional 3 or 5 second countdown.
 - **Extras**: highlight clicks, show or hide the cursor, and hide desktop icons while you record.
 - **Stays out of the way**: open at login, hidden, and keep Cuecast in the menu bar, the Dock or both.

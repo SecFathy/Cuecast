@@ -1,0 +1,245 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #f2f2f4; -webkit-font-smoothing: antialiased; }
+  .bar { position: absolute; inset: 8px; display: flex; align-items: center; gap: 4px; padding: 5px 8px 5px 5px;
+    border-radius: 14px; background: #1c1d20; border: 1px solid rgba(255,255,255,.13); box-shadow: 0 4px 10px rgba(0,0,0,.4); }
+  html[dir=rtl] .bar { padding: 5px 5px 5px 8px; }
+  button { font: inherit; color: inherit; background: none; border: none; cursor: default; }
+  button:focus-visible { outline: 2px solid #f0f0f2; outline-offset: -2px; }
+  svg { width: 17px; height: 17px; flex-shrink: 0; }
+  .tab { width: 60px; height: 46px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    font-size: 11px; font-weight: 500; color: #9b9ca4; border: 1px solid transparent; }
+  .tab:hover { background: rgba(255,255,255,.06); color: #dcdde1; }
+  .tab.on { background: #35363b; border-color: rgba(255,255,255,.10); color: #f2f2f4; font-weight: 600; }
+  .sep { width: 1px; height: 28px; background: rgba(255,255,255,.12); margin: 0 5px; flex-shrink: 0; }
+  .card { height: 46px; min-width: 0; display: flex; align-items: center; border-radius: 10px; border: 1px solid transparent; }
+  .card.cam { flex: 1.15; background: #26272b; border-color: rgba(255,255,255,.09); }
+  .card.mic { flex: 1; }
+  .pick { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 9px; padding: 0 8px; border-radius: 10px; text-align: start; }
+  .pick:hover, .sys:hover { background: rgba(255,255,255,.06); }
+  .tx { min-width: 0; }
+  .tx .k { font-size: 11px; color: #9b9ca4; }
+  .tx .v { font-size: 12.5px; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .off .tx .v { color: #9b9ca4; }
+  .disc { width: 32px; height: 32px; border-radius: 50%; background: #3a3b41; display: grid; place-items: center; flex-shrink: 0; position: relative; }
+  .disc svg { width: 15px; height: 15px; }
+  .off .disc { color: #85868e; background: #2d2e33; }
+  .ring { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(#32c766 calc(var(--level, 0) * 360deg), rgba(255,255,255,.16) 0);
+    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); }
+  .off .ring { display: none; }
+  .round { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; color: #dcdde1; }
+  .round:hover { background: rgba(255,255,255,.10); color: #fff; }
+  .round.on { background: #f0f0f2; color: #1d1e22; }
+  .card.cam .round { margin-inline-end: 6px; background: #35363b; }
+  .card.cam.off .round { display: none; }
+  .sys { height: 46px; min-width: 84px; padding: 0 8px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .sys.off { color: #85868e; font-weight: 500; }
+  .sys .slash { display: none; } .sys.off .slash { display: inline; } .sys.off .waves { display: none; }
+  .rec { width: 38px; height: 38px; border-radius: 50%; border: 2px solid #f0f0f2; padding: 2.5px; flex-shrink: 0; margin: 0 5px; }
+  .rec i { display: block; width: 100%; height: 100%; border-radius: 50%; background: #ef4a3c; }
+  .rec:hover i { background: #ff5d50; } .rec:active i { transform: scale(.92); }
+  .rec:disabled { opacity: .5; }
+</style>
+</head>
+<body>
+<div class="bar" data-tauri-drag-region>
+  <button class="tab" data-mode="display"><i data-icon="monitor"></i><span>Display</span></button>
+  <button class="tab" data-mode="window"><i data-icon="window"></i><span>Window</span></button>
+  <button class="tab" data-mode="area"><i data-icon="crop"></i><span>Area</span></button>
+  <div class="sep" data-tauri-drag-region></div>
+  <div class="card cam off" id="cam">
+    <button class="pick" id="camPick"><span class="disc"><i data-icon="camera"></i></span><span class="tx"><div class="k">Camera</div><div class="v" id="camName"></div></span></button>
+    <button class="round" id="camLook" title="Camera look" aria-label="Camera look"><i data-icon="person"></i></button>
+  </div>
+  <div class="card mic off" id="mic">
+    <button class="pick" id="micPick"><span class="disc"><span class="ring" id="ring"></span><i data-icon="mic"></i></span><span class="tx"><div class="k">Microphone</div><div class="v" id="micName"></div></span></button>
+  </div>
+  <button class="sys off" id="sys" aria-pressed="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path class="waves" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/><path class="slash" d="m16 9 6 6M22 9l-6 6"/></svg>
+    <span>System Audio</span>
+  </button>
+  <div class="sep" data-tauri-drag-region></div>
+  <button class="rec" id="rec" title="Start Recording" aria-label="Start Recording"><i></i></button>
+  <button class="round" id="prompter" title="Teleprompter" aria-label="Teleprompter"><i data-icon="script"></i></button>
+  <button class="round" id="more" title="More options" aria-label="More options"><i data-icon="dots"></i></button>
+  <button class="round" id="close" title="Close" aria-label="Close"><i data-icon="close"></i></button>
+</div>
+<script src="icons.js"></script>
+<script src="i18n.js"></script>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen, emitTo } = window.__TAURI__.event;
+  const { Menu } = window.__TAURI__.menu;
+  const $ = (id) => document.getElementById(id);
+  hydrateIcons();
+
+  let S = {}, devices = { microphones: [], cameras: [] }, sources = { displays: [], windows: [] };
+  const problem = (e) => emitTo('main', 'bar-error', String(e));
+  // The main window keeps the settings it starts a recording with: tell it to read them again.
+  async function save(patch) {
+    S = await invoke('set_settings', { patch });
+    await emitTo('main', 'bar-changed');
+    paint();
+  }
+
+  function paint() {
+    document.querySelectorAll('.tab').forEach((t) => {
+      const on = t.dataset.mode === S.mode;
+      t.classList.toggle('on', on);
+      t.setAttribute('aria-pressed', String(on));
+    });
+    const cam = devices.cameras.find((c) => c.id === S.camera_id) || devices.cameras[0];
+    $('cam').classList.toggle('off', !S.camera_enabled);
+    $('camName').textContent = S.camera_enabled ? (cam ? cam.name : tr('No camera found')) : tr('Off');
+    const mic = devices.microphones.find((m) => m.id === S.mic_id);
+    $('mic').classList.toggle('off', !S.mic_id);
+    $('micName').textContent = !S.mic_id ? tr('Off') : mic ? mic.name : tr('System default');
+    $('sys').classList.toggle('off', !S.system_audio);
+    $('sys').setAttribute('aria-pressed', String(!!S.system_audio));
+  }
+
+  // ---- native menus, so long lists aren't cut off by this small window
+  let shown = null;
+  const LINE = { item: 'Separator' };
+  const tick = (text, checked, action) => ({ text, checked: !!checked, action: () => Promise.resolve(action()).catch(problem) });
+  let pick = null; // debug builds: the item to choose instead of showing the menu
+  async function popup(items) {
+    if (pick) {
+      const item = pick.split('.').reduce((list, i) => (list.items || list)[i] || items.find((x) => x.text?.includes(i)), items);
+      pick = null;
+      return item.action();
+    }
+    const old = shown;
+    shown = await Menu.new({ items });
+    old?.close().catch(() => {});
+    await shown.popup();
+  }
+  const guard = (f) => async () => { try { await f(); } catch (e) { problem(e); } };
+
+  const displayName = (d) => (d.builtin ? tr('Built-in Display') : d.number ? tr('Display {n}', { n: d.number }) : d.name);
+  const TABS = {
+    async display() {
+      sources = await invoke('list_sources');
+      if (sources.displays.length < 2) return save({ mode: 'display', ...(sources.displays[0] ? { display_id: sources.displays[0].id } : {}) });
+      await popup(sources.displays.map((d) => tick(displayName(d), S.mode === 'display' && d.id === S.display_id, () => save({ mode: 'display', display_id: d.id }))));
+    },
+    async window() {
+      sources = await invoke('list_sources');
+      const short = (t) => (t.length > 60 ? t.slice(0, 59) + '…' : t);
+      const items = sources.windows.map((w) => tick(short(w.title && w.title !== w.app ? `${w.app} — ${w.title}` : w.app), S.mode === 'window' && w.id === S.window_id, () => save({ mode: 'window', window_id: w.id })));
+      await popup(items.length ? items : [{ text: tr('No windows to record'), enabled: false }]);
+    },
+    area() {
+      const known = S.area && S.area.display_id;
+      return invoke('select_area', { displayId: known || S.display_id || null });
+    },
+  };
+  document.querySelectorAll('.tab').forEach((t) => (t.onclick = guard(TABS[t.dataset.mode])));
+
+  async function setCamera(patch) {
+    const on = patch.camera_enabled;
+    await save(patch);
+    try { await invoke(on ? 'open_camera' : 'close_camera'); }
+    catch (e) { if (on) await save({ camera_enabled: false }); throw e; }
+  }
+  $('camPick').onclick = guard(async () => {
+    devices = await invoke('list_devices');
+    await popup([
+      tick(tr('Off'), !S.camera_enabled, () => setCamera({ camera_enabled: false })), LINE,
+      ...(devices.cameras.length
+        ? devices.cameras.map((c) => tick(c.name, S.camera_enabled && c.id === S.camera_id, () => setCamera({ camera_enabled: true, camera_id: c.id, camera_name: c.name })))
+        : [{ text: tr('No camera found'), enabled: false }]),
+    ]);
+  });
+  $('camLook').onclick = guard(() => popup([
+    ...[['circle', 'Circle'], ['rounded', 'Rounded'], ['wide', 'Wide']].map(([v, t]) => tick(tr(t), S.camera_shape === v, async () => { await save({ camera_shape: v }); await invoke('resize_camera'); })),
+    LINE, tick(tr('Mirror camera'), S.camera_mirror, () => save({ camera_mirror: !S.camera_mirror })),
+  ]));
+  $('micPick').onclick = guard(async () => {
+    devices = await invoke('list_devices');
+    const use = (id) => async () => { await save(id ? { mic_id: id, last_mic_id: id } : { mic_id: '', last_mic_id: S.mic_id || S.last_mic_id || 'default' }); listenToMic(); };
+    await popup([
+      tick(tr('Off'), !S.mic_id, use('')), LINE,
+      tick(tr('System default'), S.mic_id === 'default', use('default')),
+      ...devices.microphones.map((m) => tick(m.name, S.mic_id === m.id, use(m.id))),
+    ]);
+  });
+  $('sys').onclick = guard(() => save({ system_audio: !S.system_audio }));
+  $('prompter').onclick = guard(() => invoke('toggle_prompter'));
+  $('more').onclick = guard(() => popup([
+    { text: tr('Countdown'), items: [[0, 'Off'], [3, '3s'], [5, '5s']].map(([v, t]) => tick(tr(t), Number(S.countdown) === v, () => save({ countdown: v }))) },
+    LINE,
+    tick(tr('Show mouse cursor'), S.show_cursor, () => save({ show_cursor: !S.show_cursor })),
+    tick(tr('Highlight clicks'), S.show_clicks, () => save({ show_clicks: !S.show_clicks })),
+    tick(tr('Hide desktop icons'), S.hide_icons, () => save({ hide_icons: !S.hide_icons })),
+    LINE,
+    ...[['library', 'Library'], ['settings', 'Settings']].map(([p, t]) => ({ text: tr(t), action: guard(async () => { await emitTo('main', 'mcp-go', p); await invoke('close_bar'); }) })),
+  ]));
+  $('close').onclick = guard(() => invoke('close_bar'));
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('close').click(); });
+
+  $('rec').onclick = guard(async () => {
+    // Nothing chosen yet: ask for it here instead of failing.
+    if (S.mode === 'area' && !S.area) return TABS.area();
+    if (S.mode === 'window' && !S.window_id) return TABS.window();
+    $('rec').disabled = true;
+    setTimeout(() => ($('rec').disabled = false), 4000); // this window closes when it starts
+    await emitTo('main', 'shortcut-start');
+  });
+
+  // ---- microphone level, measured by the app (never getUserMedia: see app.js)
+  let run = 0;
+  async function listenToMic() {
+    const mine = ++run;
+    $('ring').style.setProperty('--level', 0);
+    const mic = devices.microphones.find((m) => m.id === S.mic_id);
+    if (!S.mic_id || (mic && mic.bluetooth)) return invoke('mic_meter_stop_all'); // Bluetooth drops to call quality while open
+    try {
+      const id = await invoke('mic_meter_start', { mic: S.mic_id });
+      while (mine === run) {
+        const peak = await invoke('mic_meter_level', { id });
+        if (peak === null || mine !== run) break;
+        const v = peak * (S.mic_volume ?? 100) / 100;
+        $('ring').style.setProperty('--level', Math.max(0, Math.min(1, (20 * Math.log10(v + 1e-6) + 54) / 54)).toFixed(3));
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      if (mine !== run) invoke('mic_meter_stop', { id });
+    } catch { /* blocked or in use: starting a recording explains it */ }
+    if (mine === run) $('ring').style.setProperty('--level', 0);
+  }
+
+  listen('settings-changed', (e) => {
+    const mic = S.mic_id;
+    S = e.payload.settings;
+    paint();
+    if (S.mic_id !== mic) listenToMic();
+  });
+  listen('prompter-visibility', (e) => $('prompter').classList.toggle('on', !!e.payload));
+  I18N.onChange(paint);
+  (async () => {
+    await I18N.ready;
+    S = await invoke('get_settings');
+    paint();
+    devices = await invoke('list_devices');
+    paint();
+    $('prompter').classList.toggle('on', !!(await invoke('recording_status')).prompter_open);
+    if (S.camera_enabled) invoke('open_camera').catch(problem);
+    listenToMic();
+    const debug = await invoke('debug_ui');
+    // e.g. "sys|micPick>0|more>0.1": clicks each, or chooses that item of its menu
+    debug?.bar?.split('|').forEach((step, i) => setTimeout(() => {
+      const [id, item] = step.split('>');
+      pick = item || null;
+      (document.querySelector(`[data-mode="${id}"]`) || $(id))?.click();
+    }, 1500 + i * 1500));
+  })().catch(problem);
+</script>
+</body>
+</html>

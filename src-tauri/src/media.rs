@@ -3,6 +3,7 @@
 #![allow(deprecated)] // synchronous AVAsset APIs are fine on our worker threads
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
@@ -327,6 +328,9 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
         writer.startSessionAtSourceTime(kCMTimeZero);
 
         let reached = std::sync::Arc::new(Reached::default());
+        // Ends the reading threads. A reader may only be cancelled when no
+        // thread is reading from it: doing both at once crashes or hangs.
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
         let pump = |out: Retained<AVAssetReaderOutput>,
                     input: Retained<AVAssetWriterInput>,
                     reached: Option<std::sync::Arc<Reached>>| {
@@ -334,25 +338,29 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
             let input = SendBox(input);
             let writer = SendBox(writer.clone());
             let reader = SendBox(reader.clone());
+            let stop = stop.clone();
             std::thread::spawn(move || {
                 let (out, input, writer, reader) = (out, input, writer, reader);
                 let alive = || {
                     writer.0.status() == AVAssetWriterStatus::Writing
                         && reader.0.status() == AVAssetReaderStatus::Reading
                 };
-                'samples: while let Some(buf) = out.0.copyNextSampleBuffer() {
+                'samples: while !stop.load(Ordering::SeqCst) {
+                    let Some(buf) = out.0.copyNextSampleBuffer() else {
+                        break;
+                    };
                     if let Some(r) = &reached {
                         r.note(&buf);
                     }
                     // Never spin forever: bail out if the writer or reader failed.
                     while !input.0.isReadyForMoreMediaData() {
-                        if !alive() {
+                        if stop.load(Ordering::SeqCst) || !alive() {
                             break 'samples;
                         }
                         std::thread::sleep(Duration::from_millis(2));
                     }
                     if !input.0.appendSampleBuffer(&buf) {
-                        reader.0.cancelReading();
+                        stop.store(true, Ordering::SeqCst);
                         break;
                     }
                 }
@@ -367,6 +375,9 @@ pub fn merge_audio_tracks(path: &Path) -> Result<bool, String> {
         let t2 = pump(Retained::into_super(audio_out), audio_in, None);
         let _ = t1.join();
         let _ = t2.join();
+        if stop.load(Ordering::SeqCst) {
+            reader.cancelReading();
+        }
         let writing = writer.status() == AVAssetWriterStatus::Writing;
         if writing && (stopped_early(&reader) || reached.short_of(&video_track)) {
             writer.cancelWriting();
@@ -628,7 +639,6 @@ pub struct Conversion<'a> {
 /// Copies or re-encodes a movie, optionally replacing its audio with a mix of
 /// separate tracks at chosen volumes.
 pub fn convert(job: &Conversion) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
     let err = |e: Retained<objc2_foundation::NSError>| e.localizedDescription().to_string();
     unsafe {
         let asset = AVURLAsset::URLAssetWithURL_options(&file_url(job.video), None);
@@ -816,6 +826,9 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         writer.startSessionAtSourceTime(kCMTimeZero);
 
         let reached = std::sync::Arc::new(Reached::default());
+        // Ends the reading threads. A reader may only be cancelled when no
+        // thread is reading from it: doing both at once crashes or hangs.
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
         let pump = |out: Retained<AVAssetReaderOutput>,
                     input: Retained<AVAssetWriterInput>,
                     reader: Retained<AVAssetReader>,
@@ -827,13 +840,17 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                 SendBox(writer.clone()),
                 SendBox(reader),
             );
+            let stop = stop.clone();
             std::thread::spawn(move || {
                 let (out, input, writer, reader) = (out, input, writer, reader);
                 let alive = || {
                     writer.0.status() == AVAssetWriterStatus::Writing
                         && reader.0.status() == AVAssetReaderStatus::Reading
                 };
-                'samples: while let Some(buf) = out.0.copyNextSampleBuffer() {
+                'samples: while !stop.load(Ordering::SeqCst) {
+                    let Some(buf) = out.0.copyNextSampleBuffer() else {
+                        break;
+                    };
                     if gain != 1.0 {
                         amplify(&buf, gain);
                     }
@@ -841,13 +858,13 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
                         r.note(&buf);
                     }
                     while !input.0.isReadyForMoreMediaData() {
-                        if !alive() {
+                        if stop.load(Ordering::SeqCst) || !alive() {
                             break 'samples;
                         }
                         std::thread::sleep(Duration::from_millis(2));
                     }
                     if !input.0.appendSampleBuffer(&buf) {
-                        reader.0.cancelReading();
+                        stop.store(true, Ordering::SeqCst);
                         break;
                     }
                 }
@@ -874,8 +891,7 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         while !t1.is_finished() || t2.as_ref().map(|t| !t.is_finished()).unwrap_or(false) {
             if job.cancel.load(Ordering::SeqCst) && !cancelled {
                 cancelled = true;
-                vreader.cancelReading();
-                areader.cancelReading();
+                stop.store(true, Ordering::SeqCst);
             }
             (job.progress)((reached.get() / vdur).clamp(0.0, 0.99));
             std::thread::sleep(Duration::from_millis(100));
@@ -883,6 +899,10 @@ pub fn convert(job: &Conversion) -> Result<(), String> {
         let _ = t1.join();
         if let Some(t2) = t2 {
             let _ = t2.join();
+        }
+        if stop.load(Ordering::SeqCst) {
+            vreader.cancelReading();
+            areader.cancelReading();
         }
         if cancelled {
             writer.cancelWriting();
@@ -1831,6 +1851,28 @@ mod read_failure_tests {
         assert!(merge_audio_tracks(&video).is_err());
         assert_eq!(std::fs::read(&video).unwrap(), cut);
         assert_eq!(folder.files(), ["recording.mp4"]);
+    }
+
+    /// Cancelling while samples were being read could crash the app or hang.
+    #[test]
+    fn a_cancelled_export_stops_cleanly() {
+        let folder = Folder::new("export-cancel");
+        let video = folder.movie(MOVIE);
+        for round in 0..40 {
+            let result = convert(&Conversion {
+                video: &video,
+                encoding: encodings()[round % 2].clone(),
+                stems: None,
+                audio_bitrate: 128_000,
+                out: &folder.0.join("exported.mp4"),
+                tmp: folder.0.join(".exported.mp4.exporting-1.mp4"),
+                progress: &|_| {},
+                cancel: &std::sync::atomic::AtomicBool::new(true),
+                for_sharing: true,
+            });
+            assert_eq!(result, Err("cancelled".into()));
+            assert_eq!(folder.files(), ["recording.mp4"]);
+        }
     }
 
     #[test]

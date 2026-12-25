@@ -108,6 +108,9 @@ define_class!(
     unsafe impl SCStreamDelegate for CaptureDelegate {
         #[unsafe(method(stream:didStopWithError:))]
         fn stream_did_stop(&self, _stream: &SCStream, error: &NSError) {
+            if failed_while_starting(*self.ivars(), error) {
+                return;
+            }
             let generation = *self.ivars();
             if generation != GENERATION.load(Ordering::SeqCst) {
                 return; // an old session
@@ -164,6 +167,9 @@ define_class!(
         fn did_fail(&self, output: &SCRecordingOutput, error: &NSError) {
             // A segment being closed by a pause: the pause reports it, the session goes on.
             if signal_segment_done(output, false) {
+                return;
+            }
+            if failed_while_starting(*self.ivars(), error) {
                 return;
             }
             let generation = *self.ivars();
@@ -1019,8 +1025,39 @@ unsafe fn new_stream(
     Ok(stream)
 }
 
-/// Starts `stream`; on failure returns (error code, message).
-pub(crate) unsafe fn start_stream(stream: &SCStream) -> Result<(), (isize, String)> {
+/// The recording that is starting, and why it failed. macOS may end a stream
+/// before or without answering the start request; only the delegate hears of it.
+struct Starting {
+    generation: u64,
+    failure: Option<(isize, String)>,
+}
+static STARTING: Mutex<Option<Starting>> = Mutex::new(None);
+
+/// Keeps the first failure of a recording that is still starting for `start`.
+fn failed_while_starting(generation: u64, error: &NSError) -> bool {
+    match lock(&STARTING).as_mut() {
+        Some(s) if s.generation == generation => {
+            s.failure.get_or_insert_with(|| {
+                let text = error.localizedDescription().to_string();
+                (error.code(), friendly_error(error.code(), text))
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// macOS dropped Cuecast's connection to its screen recording service.
+fn connection_lost(code: isize) -> bool {
+    matches!(code, -3804 | -3805)
+}
+
+/// Starts `stream`; on failure returns (error code, message). `failure` is asked
+/// for one reported in another way meanwhile.
+pub(crate) unsafe fn start_stream(
+    stream: &SCStream,
+    failure: impl Fn() -> Option<(isize, String)>,
+) -> Result<(), (isize, String)> {
     let (tx, rx) = mpsc::channel::<(isize, String)>();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |err: *mut NSError| {
@@ -1037,7 +1074,17 @@ pub(crate) unsafe fn start_stream(stream: &SCStream) -> Result<(), (isize, Strin
         }
     });
     stream.startCaptureWithCompletionHandler(Some(&block));
-    match rx.recv_timeout(Duration::from_secs(15)) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let result = loop {
+        let answer = rx.recv_timeout(Duration::from_millis(50));
+        if let Some(e) = failure() {
+            return Err(e);
+        }
+        if answer.is_ok() || std::time::Instant::now() > deadline {
+            break answer;
+        }
+    };
+    match result {
         Ok((0, _)) => Ok(()),
         Ok(e) => Err(e),
         Err(_) => Err((
@@ -1094,7 +1141,7 @@ pub fn rotate() -> Result<(), String> {
             }
         };
 
-        if let Err((_, e)) = start_stream(&new_stream) {
+        if let Err((_, e)) = start_stream(&new_stream, || None) {
             // Roll back: keep recording into the old chunk.
             let mut guard = lock(&SESSION);
             if let Some(s) = guard.as_mut() {
@@ -1259,7 +1306,7 @@ pub fn start(
         return Err("A recording is already in progress".into());
     }
     // Each attempt gets its own generation; events from failed attempts are ignored.
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let content = shareable_content()?;
     let own_pid = std::process::id() as i32;
 
@@ -1459,9 +1506,13 @@ pub fn start(
             }
         }
         let mut warning = None;
-        let mut attempt = 0;
+        let mut mic_retried = false;
+        let mut reconnected = false;
         let session = loop {
-            attempt += 1;
+            *lock(&STARTING) = Some(Starting {
+                generation,
+                failure: None,
+            });
             let delegate = CaptureDelegate::new(generation);
             let stream = new_stream(&filter, &config, &delegate)?;
             lock(&SEGMENT_DONE).take();
@@ -1480,17 +1531,24 @@ pub fn start(
             };
             add_segment(&mut session)?;
             let stream = session.stream.clone();
-            let failure = start_stream(&stream).err();
+            let failed = || lock(&STARTING).as_ref().and_then(|s| s.failure.clone());
+            let started = start_stream(&stream, failed);
+            // From here on the delegate reports failures as events again.
+            let late = lock(&STARTING).take().and_then(|s| s.failure);
+            let failure = started.err().or(late);
             let Some((code, msg)) = failure else {
                 break session;
             };
 
+            // Late errors of this attempt must not end the next one.
+            generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
             // Never leave a half-started capture or an orphaned file behind.
             abandon_stream(stream);
             for seg in &session.segments {
                 let _ = std::fs::remove_file(seg);
             }
-            if code == ERR_MIC_START && wants_mic && attempt == 1 {
+            if code == ERR_MIC_START && wants_mic && !mic_retried {
+                mic_retried = true;
                 log::warn!("microphone failed to start; retrying without it");
                 config.setCaptureMicrophone(false);
                 // Cuecast's own recorder can still record it.
@@ -1504,6 +1562,12 @@ pub fn start(
                     crate::sideaudio::mic_dropped();
                     warning = Some("The microphone couldn’t be started, so this recording has no microphone audio. Check that it’s plugged in and allowed in System Settings.".to_string());
                 }
+                continue;
+            }
+            if connection_lost(code) && !reconnected {
+                log::warn!("macOS dropped the connection while starting; trying again");
+                reconnected = true;
+                std::thread::sleep(Duration::from_millis(300));
                 continue;
             }
             return Err(msg);

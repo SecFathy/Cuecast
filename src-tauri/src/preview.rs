@@ -209,7 +209,7 @@ unsafe fn run(
             Some(&queue),
         )
         .map_err(|e| e.localizedDescription().to_string())?;
-    if let Err((_, e)) = start_stream(&stream) {
+    if let Err((_, e)) = start_stream(&stream, || None) {
         abandon_stream(stream);
         return Err(e);
     }

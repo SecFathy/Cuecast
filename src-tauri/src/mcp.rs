@@ -1368,8 +1368,11 @@ fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
     static ASKING: AtomicBool = AtomicBool::new(false);
     const DENIED: &str =
         "The user didn't allow changing the recordings folder. Nothing was changed.";
+    // "late": Allow, but only after the AI app stopped waiting.
+    let late =
+        cfg!(debug_assertions) && std::env::var("CUECAST_DEBUG_ASK").is_ok_and(|a| a == "late");
     #[cfg(debug_assertions)]
-    if let Ok(answer) = std::env::var("CUECAST_DEBUG_ASK") {
+    if let (Ok(answer), false) = (std::env::var("CUECAST_DEBUG_ASK"), late) {
         return if answer == "allow" {
             Ok(())
         } else {
@@ -1390,7 +1393,7 @@ fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
     // rfd itself, not Tauri's dialog plugin: the plugin reports a dialog that was
     // closed without an answer (Cuecast quitting) as its second button, Allow.
     let shown = app.run_on_main_thread(move || {
-        let answer = rfd::AsyncMessageDialog::new()
+        let question = rfd::AsyncMessageDialog::new()
             .set_title("Cuecast")
             .set_description(message)
             .set_level(rfd::MessageLevel::Warning)
@@ -1398,11 +1401,18 @@ fn ask_for_folder(app: &AppHandle, dir: &str) -> Result<(), String> {
             .set_buttons(rfd::MessageButtons::OkCancelCustom(
                 crate::i18n::tr("Don’t Allow").into(),
                 allow.into(),
-            ))
-            .show();
+            ));
+        let answer = (!late).then(|| question.show());
         std::thread::spawn(move || {
-            let answer = block(answer);
-            let yes = matches!(answer, rfd::MessageDialogResult::Custom(b) if b == allow);
+            let yes = match answer {
+                Some(answer) => {
+                    matches!(block(answer), rfd::MessageDialogResult::Custom(b) if b == allow)
+                }
+                None => {
+                    std::thread::sleep(Duration::from_secs(49));
+                    true
+                }
+            };
             log::info!("recordings folder change allowed: {yes}");
             ASKING.store(false, Ordering::SeqCst);
             if tx.send(yes).is_err() && yes {

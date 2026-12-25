@@ -6,8 +6,8 @@
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none;
     font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; }
-  .pill { position: absolute; inset: 6px; border-radius: 999px; display: flex; align-items: center; gap: 4px; padding-block: 0; padding-inline: 16px 8px;
-    background: rgba(18,18,22,.86); border: 1px solid rgba(255,255,255,.12);
+  .pill { position: absolute; inset: 6px; border-radius: 14px; display: flex; align-items: center; gap: 4px; padding-block: 0; padding-inline: 16px 8px;
+    background: rgba(28,29,32,.96); border: 1px solid rgba(255,255,255,.12);
     backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5);
     box-shadow: 0 10px 30px rgba(0,0,0,.4); }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff453a; box-shadow: 0 0 0 0 rgba(255,69,58,.7); animation: pulse 1.6s infinite; flex-shrink: 0; }
@@ -19,7 +19,7 @@
   button svg { width: 17px; height: 17px; }
   button.stop { background: #ff453a; color: #fff; width: 38px; height: 38px; margin-inline-start: 4px; }
   button.stop:hover { background: #ff5f55; }
-  button.on { color: #c4b5fd; }
+  button.on { color: #fff; background: rgba(255,255,255,.16); }
   body.paused .dot { background: #ffd60a; animation: none; box-shadow: none; border-radius: 2px; width: 4px; height: 12px; margin-inline-end: 6px; position: relative; }
   body.paused .dot::after { content: ""; position: absolute; inset-inline-start: 6px; top: 0; width: 4px; height: 12px; border-radius: 2px; background: #ffd60a; }
   body.paused .time { animation: blink 1.2s steps(2, start) infinite; color: #ffd60a; }
@@ -161,7 +161,7 @@
         wctx.beginPath(); wctx.roundRect(x, 13 - h / 2, bw, h, bw / 2); wctx.fill();
       }
       const h = Math.max(2, m * 24);
-      wctx.fillStyle = paused ? 'rgba(255,214,10,.55)' : m > 0.963 ? '#ff453a' : m > 0.889 ? '#ffd60a' : '#c4b5fd';
+      wctx.fillStyle = paused ? 'rgba(255,214,10,.55)' : m > 0.963 ? '#ff453a' : m > 0.889 ? '#ffd60a' : '#e6e6ea';
       wctx.beginPath(); wctx.roundRect(x, 13 - h / 2, bw, h, bw / 2); wctx.fill();
     }
   }

@@ -4,6 +4,19 @@ Notable changes to Cuecast, newest first. From 1.0.0 on, entries are grouped by 
 
 ## Unreleased
 
+## 1.0.3 (2026-12-25)
+
+### Added
+- Recorder bar: a small floating bar to choose the screen, window or area, the camera, the microphone (with its live level) and system audio, and start recording without the main window. Open it with **Recorder bar** on the Record page or **Show Recorder Bar** in the menu bar.
+
+### Changed
+- A new app icon, and a matching menu bar icon.
+- A new dark look: charcoal background, softly outlined cards, white main buttons and a red record dot, in every window.
+
+### Fixed
+- Cancelling an export, or quitting during one, could crash Cuecast or leave the export stuck on cancelling. It now always stops cleanly.
+- When macOS drops its connection to Cuecast just as a recording starts, Cuecast tries again at once instead of waiting 15 seconds and showing an error.
+
 ## 1.0.2 (2026-12-25)
 
 ### Added
